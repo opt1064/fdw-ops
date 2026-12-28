@@ -66,7 +66,8 @@ def save_handoff_geometry(sim, transfer_report=None):
                 row["blockers"].append("center_beyond_measured_tool_reach")
                 print(f"[HANDOFF] {row['part_id']} center pick outside reach by at least "
                       f"{1000*candidate['minimum_center_pick_shortfall_m']:.1f} mm")
-            print(f"[HANDOFF] hypothetical staging support: {candidate['status']}, "
+            scope = "vertical pipe pick" if "pipe_cradle" in row else "hypothetical staging support"
+            print(f"[HANDOFF] {scope}: {candidate['status']}, "
                   f"{candidate.get('sample_count', 0)} samples. No physical handoff.")
     output = sim.config.log_dir / (time.strftime("handoff_geometry_%Y%m%d_%H%M%S_") + uuid4().hex[:8] + ".json")
     output.write_text(json.dumps(observations, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
@@ -82,6 +83,8 @@ def main() -> int:
     p.add_argument("--transfer-report", type=Path,
                    help="Compare the loaded dock to this mounted block test after the run, without commands")
     p.add_argument("--follow-amr", metavar="ID", help="지정 차량을 따라가는 근접 카메라 (예: AMR_01)")
+    p.add_argument("--pipe-handoff", action="store_true",
+                   help="MiR100 V형 받침과 용접 셀 서쪽 인계 지점 사용 (운송 시연)")
     p.add_argument("--capture-amr", action="store_true", help="차량 근접 화면과 이동 상태를 초당 6회 저장")
 
     display = p.add_mutually_exclusive_group()
@@ -248,6 +251,10 @@ def main() -> int:
     import os
     if args.capture_amr and not args.follow_amr:
         p.error("--capture-amr requires --follow-amr ID")
+    if args.pipe_handoff and (not args.real_robot or args.robot != "fanuc_crx10ia" or not args.use_real_amr
+                              or args.amr_asset != "mir100" or args.no_viz or args.robot_diagnostics
+                              or not args.show_workshop_layout):
+        p.error("--pipe-handoff requires the MiR100/FANUC workshop with --real-robot")
     if args.follow_amr and (args.headless or args.livestream or args.no_viz or args.safe_mode
                             or args.skip_auto_camera or args.disable_viewport_switch or args.robot_diagnostics
                             or os.environ.get("FDW_DISABLE_VIEWPORT_SWITCH") == "1"):
@@ -314,6 +321,7 @@ def main() -> int:
     # Level 2.3 옵션 — 셀별 실 USD 자산 선택
     sim.config.use_real_amr = args.use_real_amr
     sim.config.amr_asset_name = args.amr_asset
+    sim.config.pipe_handoff = args.pipe_handoff
     sim.config.use_real_smart_rack = args.use_real_smart_rack
     sim.config.smart_rack_asset_name = args.smart_rack_asset
     sim.config.use_real_forming_arm = args.use_real_forming_arm

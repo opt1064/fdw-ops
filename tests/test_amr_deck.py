@@ -83,3 +83,113 @@ def test_mir_deck_requires_both_surfaces_to_agree_and_leaves_other_assets_alone(
     with pytest.raises(ValueError, match="missing"):
         scene.get_amr_deck("A", "mir100")
     assert scene.get_amr_deck("A", "nova_carter") is None
+
+
+def _pipe_workshop(monkeypatch, half=.222, **overrides):
+    scene = _builder()
+    from pxr import UsdGeom
+
+    def robot(cell_id, robot_name, offset):
+        # A visual stand-in for measuring mount placement, without a kinematic chain.
+        path = scene.get_cell_path(cell_id) + "/RobotArm"
+        base = UsdGeom.Xform.Define(scene._stage, path)
+        base.AddTranslateOp().Set(offset)
+        UsdGeom.Cube.Define(scene._stage, path + "/Base").CreateSizeAttr(.2)
+        return base
+
+    scene.add_real_robot_arm = robot
+    scene.add_amr_usd = lambda *a, **kw: _mir(scene, half=half)
+    scene.get_static_navigation_map = Mock(wraps=scene.get_static_navigation_map)
+    monkeypatch.setattr("fdw_sim.visualization.workshop_visualizer.SceneBuilder", lambda cfg: scene)
+
+    def screen(stage, path, meters, center):
+        frame = UsdGeom.XformCache().GetLocalToWorldTransform(stage.GetPrimAtPath(path))
+        matrix = [[frame[i][j] for i in range(4)] for j in range(4)]
+        return list(frame.ExtractTranslation()), {"base_world_matrix_m": matrix}
+
+    monkeypatch.setattr("fdw_sim.visualization.handoff_geometry._fanuc_screen", screen)
+    cfg = WorkshopVizConfig(pipe_handoff=True, use_real_robot=True, enable_ik=False,
+                            skip_auto_camera=True, enable_sparks=False, show_workshop_layout=False,
+                            show_ceiling_lights=False, show_factory_walls=False,
+                            amr_footprint_size=(1.2, 1.0032751), **overrides)
+    viz = WorkshopVisualizer(InMemoryBus(), cfg)
+    viz.register_cell("WELDING_CELL_01", "welding", (25.1, 10.75, 0.))
+    viz.register_amr("A", (2., 3., 0.), heading=.6)
+    amr = SimpleNamespace(amr_id="A", position=(2., 3.), heading=.6, payload_part_id=None,
+                          last_delivered_command_id=None, last_delivered_part_id=None,
+                          last_delivered_to=None)
+    viz._material_cell = Mock(amrs=[amr], payload_geometry_issues={}, validated_payloads=set())
+    viz.build_scene()
+    return viz, scene, amr
+
+
+def test_west_pipe_dock_seat_mount_and_turning_envelope(monkeypatch):
+    viz, scene, amr = _pipe_workshop(monkeypatch)
+    from pxr import Usd, UsdGeom
+    cell = "WELDING_CELL_01"
+    assert viz._navigation_docks[cell] == pytest.approx((23.23, 10.1))
+    assert scene.get_static_navigation_map.call_args.kwargs["robot_height_m"] == pytest.approx(
+        .354 + .4 - .0525 + viz.config.amr_payload_height_m)
+    path = scene.get_cell_path(cell)
+    base = scene.local_point_to_world_meters((0., 0., 0.), path + "/RobotArm")
+    assert base == pytest.approx((24.31, 10.10, .85))
+    plate = scene._stage.GetPrimAtPath(path + "/FanucBasePlate")
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_])
+    bounds = cache.ComputeWorldBound(plate).ComputeAlignedRange()
+    assert tuple(bounds.GetMin()) == pytest.approx((24.205, 9.99, .8))
+    assert tuple(bounds.GetMax()) == pytest.approx((24.415, 10.21, .85))
+    viz.spawn_part("P", "test", cell)
+    amr.payload_part_id = "P"
+    for heading, position in ((.62, (20., 9.)), (-1.1, (23.23, 10.1))):
+        amr.position, amr.heading = position, heading
+        viz._update_amr_positions(.02)
+        for root in (viz._pipe_cradles["A"]["root_path"], scene.get_part_path("P")):
+            assert scene.local_point_to_world_meters((0., 0., 0.), root) == pytest.approx((*position, .754))
+        end = scene.local_point_to_world_meters((0., 1., 0.), viz._pipe_cradles["A"]["root_path"])
+        assert end == pytest.approx((position[0], position[1]+1, .754))
+    amr.last_delivered_command_id, amr.last_delivered_part_id, amr.last_delivered_to = "cmd", "P", cell
+    viz._update_amr_positions(.02)
+    row, = viz.handoff_geometry_reports
+    assert row["status"] == "MEASURED" and row["errors"] == []
+    assert row["amr_deck"]["payload_bottom_gap_m"] == pytest.approx(.3475)
+    cradle = row["pipe_cradle"]
+    assert cradle["cradle_center_error_m"] == pytest.approx(0., abs=1e-7)
+    assert cradle["deck_support_margin_m"] > .003
+    assert cradle["footprint_m"] == pytest.approx((.18, .41))
+    assert cradle["axis_world"] == pytest.approx((0, 1, 0))
+    assert cradle["world_y_alignment_assumed"]
+    assert not cradle["physical"] and not row["physical_handoff_verified"]
+    viz._material_cell.confirm_pickup.assert_not_called()
+
+
+@pytest.mark.parametrize("options,reason", [
+    (dict(half=.20), "cannot support"),
+    (dict(amr_clearance_m=.22), "refusing relocation"),
+    (dict(use_real_amr=False), "MiR100"),
+    (dict(amr_asset_name="nova_carter"), "MiR100"),
+    (dict(robot_name="ur10"), "FANUC"),
+])
+def test_pipe_handoff_rejects_incompatible_or_obstructed_layout(monkeypatch, options, reason):
+    with pytest.raises(ValueError, match=reason):
+        _pipe_workshop(monkeypatch, **options)
+
+
+@pytest.mark.parametrize("changed,reason", [
+    ("arm", "FANUC pose"), ("cradle", "dock are not aligned"), ("pipe", "world-Y pipe"),
+])
+def test_delivery_detects_rotated_mount_or_pipe(monkeypatch, changed, reason):
+    viz, scene, amr = _pipe_workshop(monkeypatch)
+    from pxr import UsdGeom
+    cell = "WELDING_CELL_01"
+    viz.spawn_part("P", "test", cell)
+    paths = {"arm": scene.get_cell_path(cell) + "/RobotArm",
+             "cradle": viz._pipe_cradles["A"]["root_path"],
+             "pipe": scene.get_part_path("P")}
+    UsdGeom.Xformable(scene._stage.GetPrimAtPath(paths[changed])).AddRotateZOp().Set(5.)
+    amr.position, amr.payload_part_id = (23.23, 10.1), "P"
+    amr.last_delivered_command_id, amr.last_delivered_part_id, amr.last_delivered_to = "cmd", "P", cell
+    viz._update_amr_positions(.02)
+    row, = viz.handoff_geometry_reports
+    assert row["status"] == "PARTIAL"
+    assert any(reason in error for error in row["errors"])
+    viz._material_cell.confirm_pickup.assert_not_called()

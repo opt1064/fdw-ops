@@ -104,6 +104,7 @@ class SimulationConfig:
     use_real_inspection_cam: bool = True      # inspection 셀에 실 카메라 prim
     use_real_amr: bool = True                 # AMR을 USD(MiR100 등)로 로드
     amr_asset_name: str = "mir100"            # asset_catalog 엔트리 이름
+    pipe_handoff: bool = False
                                                # mir100 | nova_carter | jetbot | iw_hub | iw_hub_static
                                                # mir100 USD 미확보/404 시 nova_carter/iw_hub_static 권장
     use_real_smart_rack: bool = True          # material 셀에 KLT bin USD rack
@@ -714,6 +715,7 @@ class SimulationManager:
             use_real_inspection_cam=self.config.use_real_inspection_cam,
             use_real_amr=self.config.use_real_amr,
             amr_asset_name=self.config.amr_asset_name,
+            pipe_handoff=self.config.pipe_handoff,
             use_real_smart_rack=self.config.use_real_smart_rack,
             smart_rack_asset_name=self.config.smart_rack_asset_name,
             use_real_forming_arm=self.config.use_real_forming_arm,

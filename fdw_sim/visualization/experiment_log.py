@@ -9,10 +9,10 @@ from uuid import uuid4
 
 
 class ExperimentLog:
-    def __init__(self, directory):
+    def __init__(self, directory, *, prefix="gripper_motion"):
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
-        stem = time.strftime("gripper_motion_%Y%m%d_%H%M%S_")+uuid4().hex[:8]
+        stem = prefix + time.strftime("_%Y%m%d_%H%M%S_")+uuid4().hex[:8]
         self.output = directory / (stem+".json")
         self.events = directory / (stem+".events.jsonl")
         self.trace = directory / (stem+".traceback.txt")

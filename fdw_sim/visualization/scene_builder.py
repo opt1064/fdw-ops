@@ -2435,6 +2435,31 @@ class SceneBuilder:
         path = self._amr_prims.get(amr_id)
         return self._get_world_geometry_height(path, centered=False) if path else None
 
+    @staticmethod
+    def _deck_inscribed_radius(triangles) -> float:
+        """Distance to the nearest exposed top edge, including holes, from the AMR origin."""
+        import numpy as np
+        # Top triangles share positions even when mesh indices split at UV seams.
+        # Pair opposite directed edges. Repeated edges in one direction do not
+        # imply a continuous surface that can support a rotating base.
+        edges = set()
+        for triangle in triangles:
+            for i in range(3):
+                edge = tuple(triangle[i-1]), tuple(triangle[i])
+                if edge in edges:
+                    return 0.
+                if edge[::-1] in edges:
+                    edges.remove(edge[::-1])
+                else:
+                    edges.add(edge)
+        if not edges:
+            return 0.
+        lines = np.asarray(list(edges))
+        starts = lines[:, 0]
+        delta = lines[:, 1] - starts
+        t = np.clip(-(starts * delta).sum(axis=1) / (delta * delta).sum(axis=1), 0., 1.)
+        return float(np.linalg.norm(starts + t[:, None] * delta, axis=1).min())
+
     def get_amr_deck(self, amr_id: str, asset_name: str) -> Optional[dict]:
         """Measure the load plane above the vehicle origin, independent of sensors and wheels."""
         if asset_name not in ("mir100", "placeholder"):
@@ -2449,7 +2474,7 @@ class SceneBuilder:
         cache = UsdGeom.XformCache()
         paths = [root + "/Body"] if asset_name == "placeholder" else [
             f"{root}/Geometry/base_footprint/{name}/{name}" for name in ("mir_100_base", "mir_100_base_1")]
-        heights, areas = [], []
+        heights, areas, radii = [], [], []
         for path in paths:
             prim = self._stage.GetPrimAtPath(path)
             if not prim or not prim.IsLoaded() or not prim.IsActive():
@@ -2492,10 +2517,20 @@ class SceneBuilder:
                 raise ValueError(f"no flat load surface at AMR center: {path}")
             heights.append(top)
             areas.append(area)
+            radii.append(self._deck_inscribed_radius(xy[areas_m2 > 0]))
         if max(heights) - min(heights) > 1e-6:
             raise ValueError(f"MiR visual and guide deck heights disagree: {root}")
         return {"source": asset_name, "height_m": max(heights), "paths": paths,
-                "flat_area_m2": areas, "physical_contact_verified": False}
+                "flat_area_m2": areas, "centered_radius_m": min(radii), "physical_contact_verified": False}
+
+    def add_pipe_base_plate(self, cell_id: str, offset: tuple) -> None:
+        """Fill the 50 mm mount gap beneath the west-facing pickup setup."""
+        path = f"{self._cell_prims[cell_id]}/FanucBasePlate"
+        plate = self._UsdGeom.Cube.Define(self._stage, path)
+        plate.CreateSizeAttr(2.)
+        self._set_scale(path, (.105, .11, .025))
+        self._set_translate(path, (offset[0], offset[1], offset[2] - .025))
+        self._set_color(path, (.08, .10, .13))
 
     def get_part_height(self, part_id: str) -> Optional[float]:
         """Full origin-centred vertical envelope, including geometry offsets."""

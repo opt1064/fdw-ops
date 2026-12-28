@@ -18,12 +18,17 @@ import math
 from fdw_sim.cells.base.cell_base import DistributedIntelligenceCell
 from fdw_sim.cells.material.material_cell import MaterialCell
 from fdw_sim.messaging.bus import MessageBus, Topics
+from fdw_sim.visualization.pipe_fixture import (
+    BASE_SIZE_M, CRADLE_HEIGHT_M, PIPE_BASE_XYZ_M, PIPE_DOCK_XY_M, PIPE_LENGTH_M,
+    PIPE_RADIUS_M, build_pipe_cradle,
+)
 from fdw_sim.visualization.scene_builder import (
     BUFFER_HEIGHT, DEFAULT_PART_SIZE, PIPE_RADIUS_RATIO, CELL_SIGNAL_COLORS, SceneBuilder, SceneConfig,
 )
 # IK 컨트롤러는 lazy import (Isaac Sim 없을 때 부담 줄이기 위함)
 
 logger = logging.getLogger(__name__)
+PIPE_CELL = "WELDING_CELL_01"
 
 
 # 셀 종류별 기본 색상 — 실사 공장 사진(흰색/회색 CNC 설비) 레퍼런스에 맞춰
@@ -116,6 +121,7 @@ class WorkshopVizConfig:
     show_factory_walls: bool = True          # 작업장을 감싸는 4면 벽
     show_ceiling_lights: bool = True         # 셀 위 천장 조명 피팅
     show_workshop_layout: bool = True        # FDW 배치도(1안) 구역/랙/펜스/placeholder
+    pipe_handoff: bool = False              # MiR100 상판 V 받침대와 용접 셀 서쪽 도크
 
 
 class WorkshopVisualizer:
@@ -173,6 +179,7 @@ class WorkshopVisualizer:
         # amr_id -> 마지막으로 처리한 last_delivered_command_id (중복 처리 방지)
         self._amr_last_seen_delivery: Dict[str, str] = {}
         self._amr_decks: Dict[str, dict] = {}
+        self._pipe_cradles: Dict[str, dict] = {}
         self._part_heights: Dict[str, float] = {}
         self.handoff_geometry_reports: List[dict] = []
         # cell_id -> part awaiting explicitly schematic logical placement
@@ -251,13 +258,21 @@ class WorkshopVisualizer:
             return
 
         robot_offset = (0.0, -0.3, self.config.cell_size[2] + 0.05)
+        pipe_base = self.config.pipe_handoff and cell_id == PIPE_CELL
+        if pipe_base:
+            robot_offset = tuple(x - y for x, y in zip(PIPE_BASE_XYZ_M, self.cell_positions[cell_id]))
+            self.scene.add_pipe_base_plate(cell_id, robot_offset)
         try:
             articulation = self.scene.add_real_robot_arm(
                 cell_id,
                 robot_name=self.config.robot_name,
                 offset=robot_offset,
             )
+            if pipe_base and articulation is None:
+                raise RuntimeError("missing FANUC articulation for pipe handoff")
         except Exception as e:
+            if pipe_base:
+                raise
             logger.warning("[VIS] real robot load failed for %s: %s "
                            "— falling back to placeholder", cell_id, e)
             self.scene.add_robot_arm_placeholder(cell_id, color=color)
@@ -380,12 +395,85 @@ class WorkshopVisualizer:
     # ========================================================================
     # 빌드
     # ========================================================================
+    def _check_pipe_layout(self) -> None:
+        """The measured pickup coordinates apply only to this metre-scale workshop."""
+        from fdw_sim.visualization.navigation_geometry import stage_meters_per_unit
+        cfg = self.config
+        if (not cfg.use_real_amr or cfg.amr_asset_name != "mir100"
+                or not cfg.show_robot_arm or not cfg.use_real_robot or cfg.robot_name != "fanuc_crx10ia"
+                or self.cell_types.get(PIPE_CELL) != "welding"
+                or tuple(self.cell_positions[PIPE_CELL]) != (25.1, 10.75, 0.)
+                or tuple(cfg.cell_size) != (1.8, 1.8, .8)
+                or self._material_cell is None or not self._pending_amrs):
+            raise ValueError("pipe handoff requires the designated welding bench, FANUC and MiR100 fleet")
+        if stage_meters_per_unit(self.scene._stage) != 1. or any(
+                math.dist(self.scene.local_point_to_world_meters(p), p) > 1e-6
+                for p in ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), (0., 0., 1.))):
+            raise ValueError("pipe handoff requires the original world-aligned metre-scale workshop")
+
+    def _add_pipe_cradle(self, amr_id: str, position: tuple) -> tuple:
+        deck = self._amr_decks.get(amr_id)
+        radius = math.hypot(*BASE_SIZE_M[:2]) / 2
+        if (not deck or deck["source"] != "mir100"
+                or not math.isfinite(deck["centered_radius_m"]) or deck["centered_radius_m"] < radius):
+            raise ValueError(f"MiR100 top cannot support pipe cradle at every heading: {amr_id}")
+        # Sibling of the vehicle. A schematic counter-rotating platform keeps
+        # the saddles and the pipe parallel to world Y through chassis turns.
+        path = f"{self.scene.config.root_prim_path}/AMRs/{amr_id}_PipeCradle"
+        center = (*position[:2], position[2] + deck["height_m"] + CRADLE_HEIGHT_M)
+        cradle = build_pipe_cradle(self.scene._stage, path, center)
+        # The upper rails extend slightly beyond the base plate. Reserve their
+        # full envelope for traffic, but only the base must fit on the load plane.
+        footprint = self.scene._get_origin_centered_footprint(path)
+        if footprint is None:
+            raise ValueError(f"cannot measure pipe cradle footprint: {amr_id}")
+        cradle.update(world_y_alignment_assumed=True, footprint_m=footprint,
+                       deck_support_margin_m=deck["centered_radius_m"] - radius)
+        self._pipe_cradles[amr_id] = cradle
+        return footprint
+
+    def _move_pipe_cradle(self, amr_id: str, position: tuple) -> None:
+        cradle = self._pipe_cradles[amr_id]
+        z = position[2] + self._amr_decks[amr_id]["height_m"] + cradle["height_m"]
+        self.scene._set_translate(cradle["root_path"], (*position[:2], z))
+
+    def _observe_pipe_handoff(self, report: dict, amr_id: str, gap: float) -> None:
+        """Check the composed delivery against the frame used for the isolated lift."""
+        cradle = self._pipe_cradles[amr_id]
+        path = cradle["root_path"]
+        seat = self.scene.local_point_to_world_meters((0., 0., 0.), path)
+        error = math.dist(report["payload_center_world_m"], seat)
+        axes = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))
+        directions = [tuple(v - origin for v, origin in zip(
+            self.scene.local_point_to_world_meters(axis, path), seat)) for axis in axes]
+        report["pipe_cradle"] = dict(cradle, center_parent_m=list(seat), seat_world_m=seat,
+                                     axis_world=directions[1], cradle_center_error_m=error)
+        if (error > 1e-6 or abs(gap - CRADLE_HEIGHT_M + PIPE_RADIUS_M) > 1e-6
+                or math.dist(seat[:2], PIPE_DOCK_XY_M) > 1e-6
+                or any(math.dist(u, v) > 1e-6 for u, v in zip(directions, axes))):
+            report["errors"].append("pipe, cradle and handoff dock are not aligned")
+        payload = report["payload"]
+        if (payload["shape"] != "Cylinder" or math.dist(payload["axis_world"], axes[1]) > 1e-6
+                or abs(payload["length_m"] - PIPE_LENGTH_M) > 1e-6
+                or any(abs(d - 2*PIPE_RADIUS_M) > 1e-6 for d in payload["transverse_diameters_m"])):
+            report["errors"].append("expected a world-Y pipe matching the cradle")
+        if report["reach_screen"] is not None:
+            frame = report["reach_screen"]["base_world_matrix_m"]
+            if (math.dist(report["arm_base_world_m"], PIPE_BASE_XYZ_M) > 1e-4
+                    or any(math.dist(row[:3], axis) > 1e-4 for row, axis in zip(frame, axes))):
+                report["errors"].append("FANUC pose differs from the west dock design")
+        if report["errors"]:
+            report["status"] = "PARTIAL"
+
     def build_scene(self) -> None:
         """SceneBuilder를 생성하고 등록된 셀/AMR을 USD에 추가.
 
         반드시 SimulationApp 인스턴스화 이후에 호출되어야 한다.
         """
         self.scene = SceneBuilder(self.scene_config)
+        self._pipe_cradles.clear()
+        if self.config.pipe_handoff:
+            self._check_pipe_layout()
         # WORKSHOP_BOUNDS(0~36.1, 0~12.4)는 원점에서 멀리 떨어져 있어
         # 원점 중심 plane으로는 절반이 빈 공간을 덮게 된다 — 건물 중심으로 이동.
         from fdw_sim.visualization.scene_builder import WORKSHOP_BOUNDS
@@ -531,6 +619,8 @@ class WorkshopVisualizer:
                         raise ValueError(f"deck outside measured AMR height: {a['amr_id']}")
                     self._amr_decks[a["amr_id"]] = deck
                     logger.info("[VIS] measured deck %s: %s", a["amr_id"], deck)
+            if self.config.pipe_handoff:
+                measured_footprints.append(self._add_pipe_cradle(a["amr_id"], initial_world))
 
         if measured_footprints and self._material_cell is not None:
             footprint = tuple(max(self.config.amr_footprint_size[i],
@@ -542,6 +632,9 @@ class WorkshopVisualizer:
             # back to a rack-free map if references/bounds cannot be measured.
             deck_height = max(self._amr_decks.get(a["amr_id"], {}).get("height_m", self.config.amr_deck_height)
                               for a in self._pending_amrs)
+            if self.config.pipe_handoff:
+                # Keep the complete configured payload envelope above the raised seat.
+                deck_height += CRADLE_HEIGHT_M - PIPE_RADIUS_M
             navigation = self.scene.get_static_navigation_map(robot_height_m=max(
                 *measured_heights, deck_height + self.config.amr_payload_height_m))
             if navigation is None:
@@ -559,6 +652,8 @@ class WorkshopVisualizer:
                 navigation.obstacles, navigation.bounds, radius,
                 self.config.amr_clearance_m, len(self._material_cell.amrs),
                 boundary_polygon=navigation.boundary_polygon)
+            if self.config.pipe_handoff and docks[PIPE_CELL] != requested_docks[PIPE_CELL]:
+                raise ValueError(f"pipe handoff dock {requested_docks[PIPE_CELL]} obstructed; refusing relocation")
             self._material_cell.configure_transport_geometry(
                 docks, parking_positions=bays, footprint_size=footprint,
                 clearance=self.config.amr_clearance_m,
@@ -575,6 +670,8 @@ class WorkshopVisualizer:
                            navigation.source, len(navigation.obstacles), docks, bays)
             for amr in self._material_cell.amrs:
                 self.scene.move_amr(amr.amr_id, (*amr.position, getattr(self, "_navigation_floor_height", 0.0)), heading=amr.heading)
+                if self.config.pipe_handoff:
+                    self._move_pipe_cradle(amr.amr_id, self._amr_current_world_pos(amr))
             logger.info("[VIS] measured fleet envelope=%s with %.3fm clearance", footprint,
                         self.config.amr_clearance_m)
 
@@ -663,6 +760,8 @@ class WorkshopVisualizer:
         pos = self.cell_positions.get(cell_id)
         if pos is None:
             return None
+        if self.config.pipe_handoff and cell_id == PIPE_CELL:
+            return PIPE_DOCK_XY_M
         ox, oy = self.config.amr_dock_offset
         return (pos[0] + ox, pos[1] + oy)
 
@@ -687,6 +786,10 @@ class WorkshopVisualizer:
         if self._material_cell is not None and callable(getattr(self.scene, "get_part_footprint", None)):
             size = self.scene.get_part_footprint(part_id)
             height = self.scene.get_part_height(part_id)
+            if self.config.pipe_handoff:
+                nominal = (2*PIPE_RADIUS_M, PIPE_LENGTH_M, 2*PIPE_RADIUS_M)
+                if size is None or height is None or math.dist((*size, height), nominal) > 1e-6:
+                    raise ValueError(f"unexpected pipe dimensions at {part_id}")
             if (height is None or not math.isfinite(height) or height <= 0
                     or height > self.config.amr_payload_height_m + 1e-8
                     or size is None or len(size) != 2 or not all(math.isfinite(v) and v > 0 for v in size)
@@ -901,6 +1004,8 @@ class WorkshopVisualizer:
         for amr in self._material_cell.amrs:
             pos = self._amr_current_world_pos(amr)
             self.scene.move_amr(amr.amr_id, pos, heading=amr.heading)
+            if self.config.pipe_handoff:
+                self._move_pipe_cradle(amr.amr_id, pos)
             if (amr.payload_part_id and amr.payload_part_id not in self._active_pick_place.values()):
                 deck = self._amr_decks.get(amr.amr_id)
                 center_height = self.config.amr_deck_height
@@ -909,6 +1014,8 @@ class WorkshopVisualizer:
                     if height is None:
                         raise RuntimeError(f"unmeasured AMR payload: {amr.payload_part_id}")
                     center_height = deck["height_m"] + height / 2
+                    if self.config.pipe_handoff:
+                        center_height = deck["height_m"] + self._pipe_cradles[amr.amr_id]["height_m"]
                 getattr(self.scene, "move_part_world", self.scene.move_part)(amr.payload_part_id,
                                      (pos[0], pos[1], pos[2] + center_height))
             cmd_id = amr.last_delivered_command_id
@@ -935,7 +1042,9 @@ class WorkshopVisualizer:
                 if center is not None:
                     gap = center[2] - report["payload"]["half_height_world_m"] - top
                     report["amr_deck"]["payload_bottom_gap_m"] = gap
-                    if abs(gap) > 1e-6:
+                    if self.config.pipe_handoff and to_cell == PIPE_CELL:
+                        self._observe_pipe_handoff(report, amr_id, gap)
+                    elif abs(gap) > 1e-6:
                         report["status"] = "PARTIAL"
                         report["errors"].append(f"AMR payload/deck vertical gap {gap:.6f} m")
             report.update(cell_id=to_cell, part_id=part_id, amr_id=amr_id, transfer_id=transfer_id,

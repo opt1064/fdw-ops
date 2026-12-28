@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Two fresh Isaac processes. Only the second runs the gravity-loaded lift.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+: "${ISAACSIM_PYTHON_EXE:?Set ISAACSIM_PYTHON_EXE to the Isaac Sim Python executable}"
+workshop=(--gui --follow-amr AMR_01)
+lift=()
+case "${1:-}" in
+    --headless) workshop=(--headless); lift=(--headless) ;;
+    --capture) workshop+=(--capture-amr); lift=(--capture) ;;
+    '') ;;
+    *) echo "Usage: bash scripts/run_pipe_review.sh [--headless | --capture]" >&2; exit 2 ;;
+esac
+if (( $# > 1 )); then echo 'Expected at most one option' >&2; exit 2; fi
+mkdir -p fdw_sim/logs
+run=$(mktemp -d fdw_sim/logs/pipe_review_XXXXXXXX)
+echo "[PIPE REVIEW] $run"
+"$ISAACSIM_PYTHON_EXE" scripts/run_poc1_level2_2.py "${workshop[@]}" \
+    --config fdw_sim/config/poc1_quality_disposition.yaml --real-robot \
+    --motion-execution schematic --pipe-handoff 2>&1 | tee "$run/workshop.log"
+grep -q '^\[VALIDATION\] PASSED logical disposition scenario' "$run/workshop.log"
+mapfile -t saved < <(sed -n 's/^\[HANDOFF\] 3 dock observations saved: //p' "$run/workshop.log")
+if [[ ${#saved[@]} != 1 || ! -s "${saved[0]}" ]]; then
+    echo '[PIPE REVIEW] Missing or ambiguous geometry report' >&2; exit 2
+fi
+echo '[PIPE REVIEW] Starting separate PhysX trial of the stationary dock'
+"$ISAACSIM_PYTHON_EXE" scripts/run_pipe_lift.py "${lift[@]}" \
+    --dock-report "${saved[0]}" --output-dir "$run" 2>&1 | tee "$run/lift.log"
+grep -q '^\[PIPE\] PASSED_SIMULATED_PIPE_LIFT \[\]$' "$run/lift.log"
+echo "[PIPE REVIEW] Geometry and isolated lift passed. See $run"

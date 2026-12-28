@@ -81,6 +81,23 @@ def emit(e, other="/Robotiq_2F_140/L/Pad", impulse=(0, .01, 0), separation=0, **
     e.callback([NS(**h)], [NS(separation=separation, impulse=impulse, normal=(0, 1, 0))])
 
 
+def test_pipe_contacts_distinguish_rails_from_posts_and_clear_each_step():
+    fixture_data = fixture()
+    root = fixture_data["support_path"]
+    rails = [root + "/FrontLeft", root + "/RearLeft"]
+    fixture_data["support_paths"] = rails
+    e = ContactEvidence(fixture_data, ["/Left", "/Right"], 9, .01, str, "LOST")
+    emit(e, other=rails[0])
+    emit(e, other=rails[1], impulse=.005)
+    assert e.read()["support"] == pytest.approx(1.5)
+    assert list(e.support_forces.values()) == pytest.approx([1., .5])
+    e.begin_step()
+    assert sum(e.support_forces.values()) == 0.
+    emit(e, other=root+"/FrontPost")
+    with pytest.raises(RuntimeError, match="unexpected"):
+        e.read()
+
+
 def test_contacts_are_per_step_and_filter_stage_lost_and_nonblock_pairs():
     e = evidence()
     emit(e)

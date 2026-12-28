@@ -119,6 +119,20 @@ def jaws(evidence):
     return row, report
 
 
+def test_new_cradle_samples_the_actual_west_dock_and_requires_a_measured_offset(jaws):
+    row, report = jaws
+    row.update(pipe_cradle={}, payload_center_world_m=[23.23, 10.10, .754])
+    row["reach_screen"].update(base_world_matrix_m=pose(24.31, 10.10, .85),
+                               pivot_world_m=[24.31, 10.10, 1.095])
+    result = evaluate_handoff_candidate(row, report)
+    assert result["status"] == "VERTICAL_PICK_IK_ONLY"
+    assert "staging_center_world_m" not in result
+    assert result["dock_tcp_world_m"] == pytest.approx([23.23, 10.10, .784])
+    assert result["sample_count"] == 101 and not result["physical_handoff_verified"]
+    del report["grasp_test"]["fixture"]["jaw_geometry"]
+    assert evaluate_handoff_candidate(row, report)["status"] == "UNAVAILABLE"
+
+
 def test_pad_height_correction_preserves_pipe_position_and_unverified_scope(jaws):
     row, report = jaws
     original = json.dumps(jaws)

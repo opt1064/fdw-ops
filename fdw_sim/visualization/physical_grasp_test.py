@@ -161,6 +161,7 @@ class ContactEvidence:
 
     def begin_step(self):
         self.forces = {"left": 0., "right": 0., "support": 0.}
+        self.support_forces = dict.fromkeys(self.fixture.get("support_paths", ()), 0.)
         if "target_support_path" in self.fixture:
             self.forces["target_support"] = 0.
         self.unexpected_force_n = 0.
@@ -181,6 +182,9 @@ class ContactEvidence:
                     paths["target_support"] = self.fixture["target_support_path"]
                 key = next((name for name, path in paths.items()
                             if other == path or other.startswith(path+"/")), None)
+                if "support_paths" in self.fixture:
+                    key = ("support" if other in self.fixture["support_paths"] else
+                           key if key in ("left", "right") else None)
                 start, count = int(header.contact_data_offset), int(header.num_contact_data)
                 if start < 0 or count < 0 or start+count > len(data):
                     raise ValueError("invalid contact data range")
@@ -205,7 +209,10 @@ class ContactEvidence:
                     if separation <= .001:
                         if key:
                             self.forces[key] += force
-                        elif other.startswith("/Robotiq_2F_140/") or other.startswith("/World/Fanuc/"):
+                            if other in self.support_forces:
+                                self.support_forces[other] += force
+                        elif ("support_paths" in self.fixture or other.startswith("/Robotiq_2F_140/")
+                              or other.startswith("/World/Fanuc/")):
                             self.unexpected_force_n += force
         except Exception as exc:
             self.error = f"{type(exc).__name__}: {exc}"

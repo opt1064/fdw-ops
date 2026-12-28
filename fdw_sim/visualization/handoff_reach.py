@@ -112,7 +112,7 @@ def _jaw_alignment(snapshots, payload, rotation, buffer_gap):
 
 
 def evaluate_handoff_candidate(row, transfer):
-    """Screen a center pick and sample a hypothetical front support in the bench frame.
+    """Screen a west-dock vertical path or the legacy hypothetical front support.
 
     The proposed support is not present in the workshop. No path from the AMR
     to that support or from the initial robot pose to the pickup is assumed.
@@ -164,12 +164,6 @@ def evaluate_handoff_candidate(row, transfer):
         goal[:3, :3] = [[0, 1, 0], [1, 0, 0], [0, 0, -1]]
         goal[:3, 3] = row["destination_world_m"]
         _pose(goal)
-        pick = goal.copy()
-        pick[1, 3] -= .6
-        delta = pick[:3, 3] - row["payload_center_world_m"]
-        result.update(staging_center_world_m=pick[:3, 3].tolist(), lift_m=.12, carry_m=.6,
-                      dock_to_staging_horizontal_m=math.hypot(*delta[:2]),
-                      dock_to_staging_vertical_m=float(delta[2]))
         snapshots = fixture.get("jaw_geometry")
         jaws = _jaw_alignment(snapshots, payload, goal[:3, :3], row["destination_vertical_gap_to_buffer_m"])
         result["jaw_alignment"] = jaws
@@ -179,6 +173,24 @@ def evaluate_handoff_candidate(row, transfer):
         if jaws["status"] == "MEASURED_CANDIDATE":
             dock_tcp = np.asarray(row["payload_center_world_m"], float) + [0., 0., shift]
             result["minimum_aligned_pick_shortfall_m"] = max(0., math.dist(dock_tcp, pivot) - radius - length)
+        if "pipe_cradle" in row:
+            from fdw_sim.visualization.pipe_lift import vertical_path, APPROACH_M, LIFT_M
+            result["scope"] = "vertical dock IK only; no contact, collision or transfer check"
+            if jaws["status"] != "MEASURED_CANDIDATE":
+                raise ValueError("pipe dock requires the measured jaw sweep")
+            path = vertical_path(chain, base, flange @ offset, limits,
+                                 row["payload_center_world_m"], tcp_z=shift)
+            result.update(status="VERTICAL_PICK_IK_ONLY", sample_count=len(path),
+                          lift_m=LIFT_M, open_approach_m=APPROACH_M,
+                          dock_tcp_world_m=dock_tcp.tolist(), sampled_joint_angles_rad=path.tolist(),
+                          max_adjacent_joint_delta_deg=float(np.rad2deg(np.abs(np.diff(path, axis=0))).max()))
+            return result
+        pick = goal.copy()
+        pick[1, 3] -= .6
+        delta = pick[:3, 3] - row["payload_center_world_m"]
+        result.update(staging_center_world_m=pick[:3, 3].tolist(), lift_m=.12, carry_m=.6,
+                      dock_to_staging_horizontal_m=math.hypot(*delta[:2]),
+                      dock_to_staging_vertical_m=float(delta[2]))
         goal[2, 3] += shift
         pick[2, 3] += shift
         result.update(staging_tcp_world_m=pick[:3, 3].tolist(), destination_tcp_world_m=goal[:3, 3].tolist())
