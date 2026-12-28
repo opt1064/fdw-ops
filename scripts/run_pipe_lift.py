@@ -1,4 +1,4 @@
-"""Run a gravity-loaded, untethered pipe lift at the redesigned west dock in Isaac Sim."""
+"""Lift a free pipe at the west dock or transfer it to the welding jig in Isaac Sim."""
 import argparse
 import json
 import math
@@ -70,28 +70,51 @@ def run(app, args, log, report):
         report["dock_check"] = compare_dock(rows, deck["height_m"])
         report["dock_report"] = args.dock_report.name
     scene.add_ground_plane(size=12., center=(0., 0., dock[2]))
-    scene.add_cell_workbench("Weld", position=(.79, .65, dock[2]), size=(1.8, 1.8, .8))
+    bench = scene.add_cell_workbench("Weld", position=(.79, .65, dock[2]), size=(1.8, 1.8, .8))
     scene.add_pipe_base_plate("Weld", (-.79, -.65, .85))
-    path = vertical_path(model.joints, model.base_world, model.terminal_to_flange @ model.flange_to_tcp,
-                         model.limits, center)
-    initialize_arm(stage, mount, model, path[-1])
+    if args.transfer:
+        from fdw_sim.visualization import pipe_transfer as transfer
+        from fdw_sim.visualization.pipe_transfer_evidence import PipeTransferEvidence
+        if args.dock_report:
+            report["destination_check"] = transfer.check_destination(rows)
+        path = transfer.plan_transfer(model, center)
+        initial = path["APPROACH_OPEN"][0]
+        motion, durations, command = transfer.PHASES, transfer.DURATIONS, transfer.command
+        plan = {k: v.tolist() for k, v in path.items()}
+    else:
+        path = vertical_path(model.joints, model.base_world, model.terminal_to_flange @ model.flange_to_tcp,
+                             model.limits, center)
+        initial = path[-1]
+        motion, durations, command = MOTION_SEQUENCE, DURATIONS, targets
+        plan = path.tolist()
+    initialize_arm(stage, mount, model, initial)
     fixture = build_experiment(stage, center, args.mass_kg)
+    if args.transfer:
+        transfer.build_target(stage, bench, fixture)
+        transfer.monitor_environment(stage, mount, fixture)
     report.update(fixture=fixture, deck=deck, fanuc_base_world_m=PIPE_BASE_XYZ_M,
                   dock_xy_m=PIPE_DOCK_XY_M, seated_center_relative_to_base_m=center.tolist(),
-                  tcp_z_offset_m=TCP_Z_M, joint_path_rad=path.tolist(), dt_sec=dt,
-                  arm_start="initialized 100 mm above grasp before simulation", sequence=MOTION_SEQUENCE,
+                  tcp_z_offset_m=TCP_Z_M, joint_path_rad=plan, dt_sec=dt,
+                  arm_start="initialized 100 mm above grasp before simulation", sequence=motion,
                   visual_context="stationary MiR and workbench, static cradle collisions",
+                  simulated_stationary_transfer_verified=False,
                   physical_handoff_verified=False, tcp_calibration_verified=False)
-    capture = None
+    capture = move_camera = None
     if not args.headless or args.capture:
         from omni.kit.viewport.utility import get_active_viewport
         from fdw_sim.visualization.transfer_view import TransferCapture
         camera = UsdGeom.Camera.Define(stage, "/World/TubeCamera")
         camera.CreateFocalLengthAttr(24.)
         camera.CreateClippingRangeAttr(Gf.Vec2f(.01, 100.))
-        eye = Gf.Vec3d(*(center + [-.805, -.52, .135]))
-        aim = Gf.Vec3d(*(center + [0., 0., .040]))
-        camera.AddTransformOp().Set(Gf.Matrix4d().SetLookAt(eye, aim, Gf.Vec3d(0, 0, 1)).GetInverse())
+        camera_op = camera.AddTransformOp()
+
+        def move_camera(t):
+            eye, aim = (transfer.camera_view(center, t) if args.transfer else
+                        (center+[-.805, -.52, .135], center+[0., 0., .040]))
+            camera_op.Set(Gf.Matrix4d().SetLookAt(Gf.Vec3d(*eye), Gf.Vec3d(*aim),
+                                                   Gf.Vec3d(0, 0, 1)).GetInverse())
+
+        move_camera(0.)
         viewport = get_active_viewport()
         viewport.camera_path = camera.GetPath()
         if args.capture:
@@ -118,7 +141,7 @@ def run(app, args, log, report):
     index = binding["commanded_joint_index"]
     arm = StationaryArmGuard(art._view)
     print("[PIPE] measured initial joints deg", np.rad2deg(arm.start), flush=True)
-    if np.max(np.abs(arm.start-path[-1])) > .01:
+    if np.max(np.abs(arm.start-initial)) > .01:
         raise RuntimeError("live initial pose differs from the planned grasp posture")
     report["drives"] = art.configure_primary_damping(index, 10.)
     servo = PrimaryPositionServo(lambda: art.get_joint_positions()[index],
@@ -139,20 +162,26 @@ def run(app, args, log, report):
         lambda: omni.physx.get_physx_interface().update_transformations(False, True),
         app.update if args.capture or not args.headless else lambda: None,
         omni.timeline.get_timeline_interface().is_playing, stage_id=context.get_stage_id(), dt=dt)
-    judge = PipeLiftEvidence(dt, args.mass_kg, fixture["cradle"]["pipe_radius_m"],
-                             fixture["cradle"]["pipe_length_m"], LIFT_M)
+    dims = (dt, args.mass_kg, fixture["cradle"]["pipe_radius_m"], fixture["cradle"]["pipe_length_m"])
+    judge = (PipeTransferEvidence(*dims, center, transfer.TARGET, transfer.TRAVEL_Z)
+             if args.transfer else PipeLiftEvidence(*dims, LIFT_M))
     samples = report["samples"] = []
     start = time.monotonic()
     report["clearance_m"] = {}
     report["saddle_forces_n"] = {}
-    for phase in MOTION_SEQUENCE:
+    for phase in motion:
+        if args.transfer and phase == "OPEN_RELEASE":
+            judge.require_setdown()
+            report["jig_support_before_open"] = True
         log.event("PHASE_STARTED", phase=phase)
         print("[PIPE]", phase, flush=True)
-        count = round(DURATIONS[phase]/dt)
+        count = round(durations[phase]/dt)
         for i in range(count):
             if not app.is_running():
                 raise RuntimeError("viewer closed before test completed")
-            desired, grip = targets(path, phase, (i+1)/count)
+            desired, grip = command(path, phase, (i+1)/count)
+            if args.transfer and move_camera:
+                move_camera((stepper.steps+1)*dt)
             arm.hold(desired)
             servo.command(grip)
             contact.begin_step()
@@ -177,11 +206,16 @@ def run(app, args, log, report):
             pos = transform[:3]*meters
             axis = np.asarray(Gf.Quatd(quat[3], Gf.Vec3d(*quat[:3])).Transform(Gf.Vec3d(0, 1, 0)))
             forces = contact.read()
-            if phase in PHASES:
+            rails = list(contact.support_forces.values())
+            if args.transfer:
+                judge.update(phase, pos, axis, tcp[:3, 3], forces["left"], forces["right"],
+                             rails[:4], rails[4:], contact.unexpected_force_n)
+            elif phase in PHASES:
                 judge.update(phase, pos, axis, tcp[:3, 3], forces["left"], forces["right"],
                              forces["support"], contact.unexpected_force_n)
-            else:
-                if (not np.linalg.norm(pos-center) < .003 or
+            if phase in ("APPROACH_OPEN", "RETRACT_OPEN"):
+                seat = transfer.TARGET if args.transfer and phase == "RETRACT_OPEN" else center
+                if (not np.linalg.norm(pos-seat) < .003 or
                         max(forces["left"], forces["right"], contact.unexpected_force_n) > .01):
                     raise ValueError(f"{phase}: pipe disturbed during open traverse")
                 if (phase == "APPROACH_OPEN" and i == 0) or (phase == "RETRACT_OPEN" and i == count-1):
@@ -196,13 +230,13 @@ def run(app, args, log, report):
             samples.append(dict(phase=phase, time_s=stepper.steps*dt, center_m=pos.tolist(),
                                 axis=axis.tolist(), tcp_m=tcp[:3, 3].tolist(), q_rad=q.tolist(),
                                 finger_rad=float(feedback[index]), forces_n=forces, other_n=contact.unexpected_force_n,
-                                rail_forces_n=list(contact.support_forces.values()),
+                                rail_forces_n=rails,
                                 fk_error_m=fk["position_error_m"], mount_error_m=obs["flange_to_base_error"]["position_error_m"]))
             if not args.headless:
                 time.sleep(max(0., start+stepper.steps*dt-time.monotonic()))
-        if phase in ("SETTLE_ON_SUPPORT", "REST_ON_SUPPORT", "RETRACT_OPEN"):
+        if phase in ("SETTLE_ON_SUPPORT", "REST_ON_SUPPORT", "REST_ON_JIG", "RETRACT_OPEN"):
             rails = np.mean([s["rail_forces_n"] for s in samples[-round(.5/dt):]], axis=0)
-            pair = rails.reshape(2, 2).sum(axis=1)
+            pair = (rails[:4] if phase == "SETTLE_ON_SUPPORT" else rails[-4:]).reshape(2, 2).sum(axis=1)
             report["saddle_forces_n"][phase] = pair.tolist()
             if not np.all(pair > .01):
                 raise ValueError(f"{phase}: missing support on one or both V saddles")
@@ -216,12 +250,15 @@ def run(app, args, log, report):
         report["capture"] = capture.finish(app)
         if not report["capture"]["complete"]:
             raise RuntimeError("requested pipe recording incomplete")
+    if args.transfer:
+        report["simulated_stationary_transfer_verified"] = report["status"] == "PASSED_SIMULATED_PIPE_TRANSFER"
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--headless", action="store_true")
     p.add_argument("--capture", action="store_true")
+    p.add_argument("--transfer", action="store_true", help="place on the physical V jig at the welding bench")
     p.add_argument("--dock-report", type=Path, help="require three matching --pipe-handoff observations")
     p.add_argument("--mass-kg", type=float, default=.25)
     p.add_argument("--output-dir", type=Path, default=ROOT/"fdw_sim/logs")
@@ -229,7 +266,7 @@ def main():
     if not 0 < args.mass_kg <= 1.:
         p.error("choose a positive synthetic pipe mass up to 1 kg")
     from fdw_sim.visualization.experiment_log import ExperimentLog
-    log = ExperimentLog(args.output_dir, prefix="pipe_lift")
+    log = ExperimentLog(args.output_dir, prefix="pipe_transfer" if args.transfer else "pipe_lift")
     from isaacsim import SimulationApp
     app = SimulationApp({"headless": args.headless, "extra_args": ["--/app/useFabricSceneDelegate=false"],
                          "disable_viewport_updates": args.headless and not args.capture})
@@ -244,7 +281,8 @@ def main():
         log.save(report)
         print("[PIPE] saved:", log.output, flush=True)
         print("[PIPE]", report["status"], report["errors"], flush=True)
-        return 0 if report["status"] == "PASSED_SIMULATED_PIPE_LIFT" else 2
+        expected = "PASSED_SIMULATED_PIPE_TRANSFER" if args.transfer else "PASSED_SIMULATED_PIPE_LIFT"
+        return 0 if report["status"] == expected else 2
     finally:
         app.close()
 

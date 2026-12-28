@@ -20,7 +20,7 @@ from fdw_sim.cells.material.material_cell import MaterialCell
 from fdw_sim.messaging.bus import MessageBus, Topics
 from fdw_sim.visualization.pipe_fixture import (
     BASE_SIZE_M, CRADLE_HEIGHT_M, PIPE_BASE_XYZ_M, PIPE_DOCK_XY_M, PIPE_LENGTH_M,
-    PIPE_RADIUS_M, build_pipe_cradle,
+    JIG_WORLD_M, PIPE_RADIUS_M, build_pipe_cradle, build_weld_jig,
 )
 from fdw_sim.visualization.scene_builder import (
     BUFFER_HEIGHT, DEFAULT_PART_SIZE, PIPE_RADIUS_RATIO, CELL_SIGNAL_COLORS, SceneBuilder, SceneConfig,
@@ -180,6 +180,7 @@ class WorkshopVisualizer:
         self._amr_last_seen_delivery: Dict[str, str] = {}
         self._amr_decks: Dict[str, dict] = {}
         self._pipe_cradles: Dict[str, dict] = {}
+        self._weld_jig = None
         self._part_heights: Dict[str, float] = {}
         self.handoff_geometry_reports: List[dict] = []
         # cell_id -> part awaiting explicitly schematic logical placement
@@ -411,6 +412,17 @@ class WorkshopVisualizer:
                 for p in ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), (0., 0., 1.))):
             raise ValueError("pipe handoff requires the original world-aligned metre-scale workshop")
 
+    def _add_weld_jig(self) -> None:
+        """Replace the flat input marker at the same logical placement centre."""
+        cell = self.scene.get_cell_path(PIPE_CELL)
+        stage = self.scene._stage
+        if math.dist(self._input_buffer_pos(PIPE_CELL), JIG_WORLD_M) > 1e-6:
+            raise ValueError("welding input centre differs from the pipe jig")
+        if not stage.RemovePrim(cell + "/InputBuffer") or stage.GetPrimAtPath(cell + "/InputBuffer"):
+            raise RuntimeError("welding input marker could not be replaced")
+        seat = self.scene.world_meters_to_local_point(JIG_WORLD_M, cell)
+        self._weld_jig = build_weld_jig(stage, cell + "/WeldJig", seat)
+
     def _add_pipe_cradle(self, amr_id: str, position: tuple) -> tuple:
         deck = self._amr_decks.get(amr_id)
         radius = math.hypot(*BASE_SIZE_M[:2]) / 2
@@ -472,6 +484,7 @@ class WorkshopVisualizer:
         """
         self.scene = SceneBuilder(self.scene_config)
         self._pipe_cradles.clear()
+        self._weld_jig = None
         if self.config.pipe_handoff:
             self._check_pipe_layout()
         # WORKSHOP_BOUNDS(0~36.1, 0~12.4)는 원점에서 멀리 떨어져 있어
@@ -525,6 +538,8 @@ class WorkshopVisualizer:
             self.scene.add_cell_workbench(cid, position=pos,
                                            size=self.config.cell_size,
                                            color=color)
+            if self.config.pipe_handoff and cid == PIPE_CELL:
+                self._add_weld_jig()
             try:
                 signal_color = CELL_SIGNAL_COLORS.get(ctype, CELL_SIGNAL_COLORS["default"])
                 self.scene.add_signal_tower(cid, color=signal_color)
@@ -1033,7 +1048,8 @@ class WorkshopVisualizer:
             # report never changes custody, controller capabilities or motion gates.
             from fdw_sim.visualization.handoff_geometry import measure_handoff_geometry
             report = measure_handoff_geometry(self.scene, to_cell, part_id,
-                self._input_buffer_pos(to_cell), self.config.robot_name if self.config.use_real_robot else None)
+                self._input_buffer_pos(to_cell), self.config.robot_name if self.config.use_real_robot else None,
+                weld_jig=self._weld_jig if to_cell == PIPE_CELL else None)
             deck = self._amr_decks.get(amr_id)
             if deck is not None:
                 top = amr_pos[2] + deck["height_m"]

@@ -5,13 +5,20 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 : "${ISAACSIM_PYTHON_EXE:?Set ISAACSIM_PYTHON_EXE to the Isaac Sim Python executable}"
 workshop=(--gui --follow-amr AMR_01)
 lift=()
-case "${1:-}" in
-    --headless) workshop=(--headless); lift=(--headless) ;;
-    --capture) workshop+=(--capture-amr); lift=(--capture) ;;
-    '') ;;
-    *) echo "Usage: bash scripts/run_pipe_review.sh [--headless | --capture]" >&2; exit 2 ;;
-esac
-if (( $# > 1 )); then echo 'Expected at most one option' >&2; exit 2; fi
+scenario=LIFT
+mode=""
+for option in "$@"; do
+    case "$option" in
+        --transfer) scenario=TRANSFER ;;
+        --headless|--capture)
+            if [[ -n "$mode" ]]; then echo 'Choose one display mode' >&2; exit 2; fi
+            mode=$option ;;
+        *) echo "Usage: bash scripts/run_pipe_review.sh [--transfer] [--headless | --capture]" >&2; exit 2 ;;
+    esac
+done
+if [[ "$mode" == --headless ]]; then workshop=(--headless); lift+=(--headless); fi
+if [[ "$mode" == --capture ]]; then workshop+=(--capture-amr); lift+=(--capture); fi
+if [[ "$scenario" == TRANSFER ]]; then lift+=(--transfer); fi
 mkdir -p fdw_sim/logs
 run=$(mktemp -d fdw_sim/logs/pipe_review_XXXXXXXX)
 echo "[PIPE REVIEW] $run"
@@ -26,5 +33,5 @@ fi
 echo '[PIPE REVIEW] Starting separate PhysX trial of the stationary dock'
 "$ISAACSIM_PYTHON_EXE" scripts/run_pipe_lift.py "${lift[@]}" \
     --dock-report "${saved[0]}" --output-dir "$run" 2>&1 | tee "$run/lift.log"
-grep -q '^\[PIPE\] PASSED_SIMULATED_PIPE_LIFT \[\]$' "$run/lift.log"
-echo "[PIPE REVIEW] Geometry and isolated lift passed. See $run"
+grep -Fxq "[PIPE] PASSED_SIMULATED_PIPE_${scenario} []" "$run/lift.log"
+echo "[PIPE REVIEW] Geometry and isolated $scenario passed. See $run"

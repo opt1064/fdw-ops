@@ -82,6 +82,49 @@ def _buffer_top(support, meters, target):
     return frame.Transform(Gf.Vec3d(0, 0, half))[2] * meters
 
 
+def _measure_weld_jig(scene, cell, jig, meters, target):
+    """Check the composed visual seat and its four V faces, without inferring contact."""
+    from pxr import UsdGeom
+    from fdw_sim.visualization.pipe_fixture import JIG_WORLD_M, PIPE_RADIUS_M
+    stage = scene._stage
+    root = jig["root_path"]
+    if root != cell + "/WeldJig" or stage.GetPrimAtPath(cell + "/InputBuffer") or jig["physical"]:
+        raise ValueError("expected an isolated visual weld jig at the input")
+    seat = local_point_to_world_meters(stage, root, (0., 0., 0.))
+    axes = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))
+    directions = [tuple(v - origin for v, origin in zip(
+        local_point_to_world_meters(stage, root, axis), seat)) for axis in axes]
+    error = math.dist(target, seat)
+    if (error > 1e-6 or math.dist(seat, JIG_WORLD_M) > 1e-6 or
+            any(math.dist(a, b) > 1e-6 for a, b in zip(axes, directions))):
+        raise ValueError("weld jig seat or orientation differs from placement target")
+    footprint = scene._get_origin_centered_footprint(root)
+    if footprint is None or math.dist(footprint, jig["base_size_m"][:2]) > 1e-6:
+        raise ValueError("unexpected weld jig footprint")
+    bench = stage.GetPrimAtPath(cell + "/Workbench")
+    top = _buffer_top(bench, meters, seat)
+    for dx in (-footprint[0]/2, footprint[0]/2):
+        for dy in (-footprint[1]/2, footprint[1]/2):
+            _buffer_top(bench, meters, (seat[0]+dx, seat[1]+dy, seat[2]))
+    base = stage.GetPrimAtPath(root + "/Base")
+    if (abs(top + jig["height_m"] - seat[2]) > 1e-6 or
+            abs(_buffer_top(base, meters, seat) - top - jig["base_size_m"][2]) > 1e-6):
+        raise ValueError("weld jig base is not seated on the workbench")
+    # On each 45-degree rail, the top face centre is the nominal tangent point.
+    tangent = PIPE_RADIUS_M / math.sqrt(2)
+    for path, (sign, y) in zip(jig["support_paths"],
+            [(sign, y) for y in jig["saddle_offsets_y_m"] for sign in (-1, 1)], strict=True):
+        rail = stage.GetPrimAtPath(path)
+        if not rail or not rail.IsA(UsdGeom.Cube) or _collision_enabled(rail):
+            raise ValueError("expected four visual weld jig rails")
+        face = local_point_to_world_meters(stage, path, (0., 0., UsdGeom.Cube(rail).GetSizeAttr().Get()/2))
+        expected = (seat[0] + sign*tangent, seat[1] + y, seat[2] - tangent)
+        if math.dist(face, expected) > 1e-6:
+            raise ValueError("weld jig rail differs from nominal pipe seat")
+    return dict(jig, seat_world_m=seat, seat_error_m=error, axis_world=directions[1],
+                footprint_m=footprint, bench_top_m=top)
+
+
 def _fanuc_screen(stage, arm_path, meters, center):
     """Triangle inequality for J1 to flange; only excludes, never proves reach.
 
@@ -147,7 +190,7 @@ def _fanuc_screen(stage, arm_path, meters, center):
     }
 
 
-def measure_handoff_geometry(scene, cell_id, part_id, destination_local, robot_name):
+def measure_handoff_geometry(scene, cell_id, part_id, destination_local, robot_name, *, weld_jig=None):
     """Observe the displayed part and actual parent frame used by SceneBuilder.move_part."""
     report = {
         "status": "UNAVAILABLE", "physical_handoff_verified": False,
@@ -196,7 +239,18 @@ def measure_handoff_geometry(scene, cell_id, part_id, destination_local, robot_n
         report["input_buffer_collision_enabled"] = bool(support and _collision_enabled(support))
         if not report["input_buffer_collision_enabled"]:
             blockers.append("input_buffer_collision_unavailable")
-        if "half_height_world_m" in payload:
+        if weld_jig is not None:
+            try:
+                measured = _measure_weld_jig(scene, cell, weld_jig, meters, target)
+                report["weld_jig"] = measured
+                # Keep the original input datum for offline jaw-offset screening.
+                # This is the pipe bottom at its nominal seat, not a horizontal face.
+                top = measured["seat_world_m"][2] - measured["pipe_radius_m"]
+                report["destination_vertical_gap_to_buffer_m"] = target[2] - payload["half_height_world_m"] - top
+            except Exception as exc:
+                report["errors"].append(f"weld jig: {exc}")
+                blockers.append("weld_jig_geometry_unavailable")
+        elif "half_height_world_m" in payload:
             try:
                 top = _buffer_top(support, meters, target)
                 gap, = _finite([target[2] - payload["half_height_world_m"] - top])

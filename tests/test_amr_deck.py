@@ -56,6 +56,8 @@ def test_centered_pipe_uses_actual_deck_and_measured_height(monkeypatch, asset, 
     viz.spawn_part("P", "test", "W")
     viz._update_amr_positions(.1)
     row, = viz.handoff_geometry_reports
+    assert "weld_jig" not in row
+    assert scene._stage.GetPrimAtPath(scene.get_cell_path("W") + "/InputBuffer")
     assert row["payload_center_world_m"] == pytest.approx([5., 1., 1. + expected + .07])
     assert row["amr_deck"]["payload_bottom_gap_m"] == pytest.approx(0., abs=1e-7)
     assert row["amr_deck"]["top_world_z_m"] == pytest.approx(1. + expected)
@@ -159,6 +161,19 @@ def test_west_pipe_dock_seat_mount_and_turning_envelope(monkeypatch):
     assert cradle["axis_world"] == pytest.approx((0, 1, 0))
     assert cradle["world_y_alignment_assumed"]
     assert not cradle["physical"] and not row["physical_handoff_verified"]
+    jig = row["weld_jig"]
+    assert jig["root_path"] == path + "/WeldJig"
+    assert not scene._stage.GetPrimAtPath(path + "/InputBuffer")
+    assert scene._stage.GetPrimAtPath(path + "/OutputBuffer")
+    assert not jig["physical"] and not jig["collider_paths"]
+    assert jig["seat_world_m"] == pytest.approx((24.47, 10.75, .9525))
+    assert jig["seat_world_m"] == pytest.approx(row["destination_world_m"])
+    assert jig["axis_world"] == pytest.approx((0., 1., 0.))
+    assert jig["bench_top_m"] == pytest.approx(.8)
+    assert jig["footprint_m"] == pytest.approx((.23, .60))
+    assert jig["seat_error_m"] < 1e-6
+    assert row["destination_vertical_gap_to_buffer_m"] == pytest.approx(0., abs=1e-6)
+    assert "no_validated_workshop_grasp_adapter" in row["blockers"]
     viz._material_cell.confirm_pickup.assert_not_called()
 
 
@@ -176,6 +191,7 @@ def test_pipe_handoff_rejects_incompatible_or_obstructed_layout(monkeypatch, opt
 
 @pytest.mark.parametrize("changed,reason", [
     ("arm", "FANUC pose"), ("cradle", "dock are not aligned"), ("pipe", "world-Y pipe"),
+    ("jig", "weld jig seat"), ("rail", "weld jig rail"),
 ])
 def test_delivery_detects_rotated_mount_or_pipe(monkeypatch, changed, reason):
     viz, scene, amr = _pipe_workshop(monkeypatch)
@@ -184,8 +200,13 @@ def test_delivery_detects_rotated_mount_or_pipe(monkeypatch, changed, reason):
     viz.spawn_part("P", "test", cell)
     paths = {"arm": scene.get_cell_path(cell) + "/RobotArm",
              "cradle": viz._pipe_cradles["A"]["root_path"],
+             "jig": scene.get_cell_path(cell) + "/WeldJig",
+             "rail": scene.get_cell_path(cell) + "/WeldJig/FrontLeft",
              "pipe": scene.get_part_path("P")}
-    UsdGeom.Xformable(scene._stage.GetPrimAtPath(paths[changed])).AddRotateZOp().Set(5.)
+    if changed == "rail":
+        scene._set_translate(paths[changed], (-.044, -.18, -.05))
+    else:
+        UsdGeom.Xformable(scene._stage.GetPrimAtPath(paths[changed])).AddRotateZOp().Set(5.)
     amr.position, amr.payload_part_id = (23.23, 10.1), "P"
     amr.last_delivered_command_id, amr.last_delivered_part_id, amr.last_delivered_to = "cmd", "P", cell
     viz._update_amr_positions(.02)

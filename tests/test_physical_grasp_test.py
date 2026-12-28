@@ -98,6 +98,24 @@ def test_pipe_contacts_distinguish_rails_from_posts_and_clear_each_step():
         e.read()
 
 
+def test_isolate_jig_contacts_and_latch_environment_collision():
+    f = dict(fixture(), support_paths=["/Cradle/Rail"], target_support_path="/Jig",
+             target_support_paths=["/Jig/Front", "/Jig/Rear"], monitor_robot_environment=True)
+    e = ContactEvidence(f, ["/Left", "/Right"], 9, .01, str, "LOST")
+    emit(e, other="/Cradle/Rail")
+    emit(e, other="/Jig/Rear", impulse=.003)
+    assert e.read()["support"] == pytest.approx(1.)
+    assert e.read()["target_support"] == pytest.approx(.3)
+    assert list(e.support_forces.values()) == pytest.approx([1., 0., .3])
+    e.begin_step()
+    emit(e, collider0="/World/Fanuc/robot_base/collisions/mesh", other="/Mount")
+    emit(e, collider0="/World/Fanuc/J6_link/mesh", other="/Robotiq_2F_140/Base")
+    assert e.read()["target_support"] == 0.
+    emit(e, collider0="/Robotiq_2F_140/Left/Pad", other="/Jig/Rear")
+    with pytest.raises(RuntimeError, match="robot/environment"):
+        e.read()
+
+
 def test_contacts_are_per_step_and_filter_stage_lost_and_nonblock_pairs():
     e = evidence()
     emit(e)

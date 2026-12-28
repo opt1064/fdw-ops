@@ -1,5 +1,7 @@
 # AMR 서쪽 도크와 가상 파이프 파지·인양
 
+용접 지그까지 옮기는 시험은 [파이프 이송과 지그 안착](PIPE_TRANSFER_KO.md)을 참고한다. 아래는 파이프를 출발 받침대로 되돌리는 기본 시험이다.
+
 ## DGX Spark에서 실행
 
 `ISAACSIM_PYTHON_EXE`가 Isaac Sim의 python.sh를 가리키고 FANUC CRX-10iA, Robotiq 2F-140과 MiR100 USD를 읽을 수 있는 환경에서 실행한다. 로컬 MiR100을 사용할 때는 `FDW_MIR100_USD`를 설정한다.

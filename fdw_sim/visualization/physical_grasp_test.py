@@ -161,7 +161,8 @@ class ContactEvidence:
 
     def begin_step(self):
         self.forces = {"left": 0., "right": 0., "support": 0.}
-        self.support_forces = dict.fromkeys(self.fixture.get("support_paths", ()), 0.)
+        self.support_forces = dict.fromkeys((*self.fixture.get("support_paths", ()),
+                                             *self.fixture.get("target_support_paths", ())), 0.)
         if "target_support_path" in self.fixture:
             self.forces["target_support"] = 0.
         self.unexpected_force_n = 0.
@@ -175,6 +176,13 @@ class ContactEvidence:
                 pair = [str(self.decode(header.collider0)), str(self.decode(header.collider1))]
                 block = self.fixture["block_path"]
                 if not any(p == block or p.startswith(block+"/") for p in pair):
+                    if self.fixture.get("monitor_robot_environment"):
+                        # Ignore internal pairs of the merged articulation, and
+                        # the mounting interface of its fixed base.
+                        robot = [p for p in pair if p.startswith(("/World/Fanuc/", "/Robotiq_2F_140/"))]
+                        if (len(robot) == 1 and not robot[0].startswith("/World/Fanuc/robot_base/")
+                                and header.num_contact_data):
+                            raise RuntimeError(f"unexpected robot/environment contact: {pair}")
                     continue
                 other = pair[1] if pair[0] == block or pair[0].startswith(block+"/") else pair[0]
                 paths = dict(zip(("left", "right", "support"), [*self.pads, self.fixture["support_path"]]))
@@ -184,6 +192,7 @@ class ContactEvidence:
                             if other == path or other.startswith(path+"/")), None)
                 if "support_paths" in self.fixture:
                     key = ("support" if other in self.fixture["support_paths"] else
+                           "target_support" if other in self.fixture.get("target_support_paths", ()) else
                            key if key in ("left", "right") else None)
                 start, count = int(header.contact_data_offset), int(header.num_contact_data)
                 if start < 0 or count < 0 or start+count > len(data):
