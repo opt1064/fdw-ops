@@ -6,6 +6,7 @@ from fdw_sim.visualization.transfer_view import TransferCapture
 
 def test_capture_waits_for_incomplete_middle_frame_and_rejects_gaps(tmp_path):
     capture = TransferCapture.__new__(TransferCapture)
+    capture.fps = 12
     capture.count, capture.stride, capture.steps = 3, 10, 32
     capture.directory, capture.error = tmp_path, None
     app = Mock()

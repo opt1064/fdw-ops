@@ -16,6 +16,7 @@ scenario = os.environ["SCENARIO"]
 logdir = Path("fdw_sim/logs")
 if "gripper" in __file__:
     assert "--keep-alive" not in sys.argv
+    assert "--follow-amr" not in sys.argv and "--capture-amr" not in sys.argv
     assert ("--capture-transfer" in sys.argv) == (scenario in ("gui", "lost_frame"))
     assert ("--headless" in sys.argv) == (scenario not in ("gui", "lost_frame"))
     assert all(a in sys.argv for a in ("--transfer-test", "--mounted-on-fanuc", "--grasp-test"))
@@ -42,6 +43,9 @@ else:
     assert "--real-robot" in sys.argv and "schematic" in sys.argv
     assert "fdw_sim/config/poc1_quality_disposition.yaml" in sys.argv
     assert ("--headless" in sys.argv) == (scenario != "gui")
+    assert "--capture-transfer" not in sys.argv
+    if scenario == "gui":
+        assert sys.argv[sys.argv.index("--follow-amr")+1] == "AMR_01" and "--capture-amr" in sys.argv
     for key in ("--gui", "--realtime", "--keep-alive"):
         assert (key in sys.argv) == (scenario == "gui")
     rows = [dict(status="MEASURED", part_id="PART_DEMO_"+v, transfer_id=v, cell_id="WELDING_CELL_01",
@@ -69,6 +73,8 @@ def test_supervisor_requires_this_runs_evidence(tmp_path, scenario):
     if scenario.startswith("stale_"):
         (logs / ("gripper_motion_x.json" if scenario == "stale_transfer" else "handoff_geometry_x.json")).touch()
     args = ["--capture-transfer"] if scenario in ("gui", "lost_frame") else ["--headless"]
+    if scenario == "gui":
+        args += ["--follow-amr", "AMR_01", "--capture-amr"]
     result = subprocess.run([sys.executable, "-u", "-", *args], input=SUPERVISOR, text=True, cwd=tmp_path,
                             env=dict(os.environ, ISAACSIM_PYTHON_EXE=sys.executable, SCENARIO=scenario),
                             capture_output=True, timeout=15)
@@ -77,3 +83,11 @@ def test_supervisor_requires_this_runs_evidence(tmp_path, scenario):
         "stale_transfer", "exit", "phase", "release", "lost_frame"})
     assert ("3/3 dock measurements" in result.stdout) == (result.returncode == 0)
     assert ("image sequence incomplete" in result.stdout) == (scenario == "lost_frame")
+
+
+@pytest.mark.parametrize("flags", [["--capture-amr"], ["--follow-amr", "AMR_01", "--headless"]])
+def test_invalid_recording_options_rejected_before_boot(tmp_path, flags):
+    result = subprocess.run([sys.executable, "-u", "-", *flags], input=SUPERVISOR,
+                            text=True, cwd=tmp_path, capture_output=True, timeout=10)
+    assert result.returncode == 2 and "--follow-amr" in result.stderr
+    assert not (tmp_path / "fdw_sim").exists()

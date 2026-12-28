@@ -63,7 +63,10 @@ def test_visible_ground_is_a_renderable_quad_with_dark_material():
     material, _ = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()
     assert material
     shader = UsdShade.Shader(scene._stage.GetPrimAtPath(str(material.GetPath()) + "/PreviewSurface"))
-    assert tuple(shader.GetInput("diffuseColor").Get()) == pytest.approx((0.22, 0.22, 0.22))
+    assert tuple(shader.GetInput("diffuseColor").Get()) == pytest.approx((0.04, 0.04, 0.04))
+    from fdw_sim.visualization.scene_builder import WORKSHOP_ZONES
+    for *_, rgb, label in WORKSHOP_ZONES.values():
+        assert len(set(rgb)) == 1 and 0 < rgb[0] < .06, label
 
 
 def _by_suffix(navmap, suffix):

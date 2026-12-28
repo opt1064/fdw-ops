@@ -40,7 +40,8 @@ logger = logging.getLogger(__name__)
 
 # 짙은 회색 바닥. Ground 위를 덮는 구역 타일도 같은 팔레트를 사용한다.
 # 구역 구분은 경광등과 초록/노랑 라인마킹으로 유지한다.
-_FLOOR_DARK_GRAY = (0.22, 0.22, 0.22)
+# USD diffuseColor is linear. RTX lighting washed out the previous 0.22 floor.
+_FLOOR_DARK_GRAY = (0.040, 0.040, 0.040)
 BUFFER_HEIGHT = .10
 DEFAULT_PART_SIZE = .15
 PIPE_RADIUS_RATIO = .35
@@ -49,9 +50,9 @@ WORKSHOP_ZONES: Dict[str, Tuple[float, float, float, float,
     # 6세부 소재관리 존 — 좌측 전체 (서버실/AMR충전 포함하는 큰 사각형이므로
     # 겹치는 하위 구역보다 z를 낮게 그린다, z-fighting 방지)
     "material_mgmt":  (0.0, 0.0, 20.6, 12.4, _FLOOR_DARK_GRAY, "6-material-mgmt"),
-    "server_room":    (0.0, 9.4, 3.3, 3.0, (0.20, 0.20, 0.20), "1-server-room"),
-    "amr_charge":     (3.3, 9.4, 7.6, 3.0, (0.23, 0.23, 0.23), "amr-charge"),
-    "amr_aisle":      (20.6, 0.0, 3.0, 12.4, (0.25, 0.25, 0.25), "amr-main-aisle"),
+    "server_room":    (0.0, 9.4, 3.3, 3.0, (0.035, 0.035, 0.035), "1-server-room"),
+    "amr_charge":     (3.3, 9.4, 7.6, 3.0, (0.045, 0.045, 0.045), "amr-charge"),
+    "amr_aisle":      (20.6, 0.0, 3.0, 12.4, (0.055, 0.055, 0.055), "amr-main-aisle"),
     "welding_cell":   (23.6, 9.1, 3.0, 3.3, _FLOOR_DARK_GRAY, "2-welding"),
     "additive_cell":  (28.6, 9.9, 2.5, 2.5, _FLOOR_DARK_GRAY, "4-additive"),
     "machining_cell": (33.1, 8.4, 3.0, 4.0, _FLOOR_DARK_GRAY, "5-machining"),

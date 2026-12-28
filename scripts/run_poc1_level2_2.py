@@ -81,6 +81,8 @@ def main() -> int:
                    default=ROOT / "fdw_sim" / "config" / "poc1.yaml")
     p.add_argument("--transfer-report", type=Path,
                    help="Compare the loaded dock to this mounted block test after the run, without commands")
+    p.add_argument("--follow-amr", metavar="ID", help="지정 차량을 따라가는 근접 카메라 (예: AMR_01)")
+    p.add_argument("--capture-amr", action="store_true", help="차량 근접 화면과 이동 상태를 초당 6회 저장")
 
     display = p.add_mutually_exclusive_group()
     display.add_argument("--gui", action="store_true",
@@ -244,6 +246,12 @@ def main() -> int:
 
     # RTX denoiser 환경변수 사전 설정 (SimulationApp 시작 전에 적용되어야 함)
     import os
+    if args.capture_amr and not args.follow_amr:
+        p.error("--capture-amr requires --follow-amr ID")
+    if args.follow_amr and (args.headless or args.livestream or args.no_viz or args.safe_mode
+                            or args.skip_auto_camera or args.disable_viewport_switch or args.robot_diagnostics
+                            or os.environ.get("FDW_DISABLE_VIEWPORT_SWITCH") == "1"):
+        p.error("--follow-amr requires a GUI workshop run with viewport switching enabled")
     if not args.enable_denoiser:
         os.environ.setdefault("RTX_RENDERMODE", args.render_mode)
         os.environ.setdefault("OMNI_KIT_ALLOW_ROOT", "1")
@@ -481,6 +489,11 @@ def main() -> int:
                 else:
                     sim.keep_viewer_alive()
             return diagnostic_exit
+        vehicle_view = None
+        if args.follow_amr:
+            from fdw_sim.visualization.amr_view import VehicleView
+            directory = sim.config.log_dir / (time.strftime("amr_view_%Y%m%d_%H%M%S_") + uuid4().hex[:8] + ".frames")
+            vehicle_view = VehicleView(sim, args.follow_amr, directory if args.capture_amr else None)
         submit_jobs(sim, cfg)
         print(f"[INFO] {len(cfg['jobs'])} jobs 투입 — {args.motion_execution}")
         if args.motion_execution == "schematic":
@@ -488,6 +501,8 @@ def main() -> int:
         sim.run_until_done(all_jobs_done=True, extra_idle_sec=3.0)
         print_report(sim)
         save_handoff_geometry(sim, args.transfer_report)
+        if vehicle_view:
+            vehicle_view.finish(sim._isaac_app)
         validate_dispositions(sim, cfg)
         if args.keep_alive:
             print("[INFO] --keep-alive: 창을 닫거나 터미널에서 Ctrl+C 할 때까지 "

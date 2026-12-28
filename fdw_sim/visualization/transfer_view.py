@@ -40,13 +40,16 @@ def frame_transfer(stage, fixture):
 
 
 class TransferCapture:
-    """Capture every tenth 120 Hz step. Never advance physics for a frame."""
-    def __init__(self, viewport, directory, dt):
+    """Sample the viewport at a divisor of the physics rate, without extra physics steps."""
+    def __init__(self, viewport, directory, dt, *, fps=12):
         from omni.kit.viewport.utility import capture_viewport_to_file
 
-        self.stride = round(1 / (12 * dt))
-        if not math.isclose(self.stride * dt, 1/12):
-            raise ValueError("expected a multiple of 12 Hz for recording")
+        if not (math.isfinite(fps) and math.isfinite(dt) and fps > 0 and dt > 0):
+            raise ValueError("expected positive recording rate and simulation step")
+        self.fps = fps
+        self.stride = round(1 / (fps * dt))
+        if not math.isclose(self.stride * dt, 1/fps):
+            raise ValueError(f"expected a multiple of {fps} Hz for recording")
         self.viewport = viewport
         self.directory = directory.resolve()
         self.directory.mkdir()
@@ -75,6 +78,6 @@ class TransferCapture:
                 break
             app.update()
         saved = self.count - len(missing)
-        return {"directory": str(self.directory), "fps": 12, "saved": saved,
+        return {"directory": str(self.directory), "fps": self.fps, "saved": saved,
                 "expected": expected, "error": self.error, "missing_or_incomplete": sorted(missing),
                 "complete": not self.error and saved == self.count == expected > 0}

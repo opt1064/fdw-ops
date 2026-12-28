@@ -21,7 +21,13 @@ import time
 parser = argparse.ArgumentParser(prog="bash scripts/run_spark_review.sh", allow_abbrev=False)
 parser.add_argument("--headless", action="store_true")
 parser.add_argument("--capture-transfer", action="store_true")
+parser.add_argument("--follow-amr", metavar="ID")
+parser.add_argument("--capture-amr", action="store_true")
 args = parser.parse_args()
+if args.headless and args.follow_amr:
+    parser.error("--follow-amr requires a GUI")
+if args.capture_amr and not args.follow_amr:
+    parser.error("--capture-amr requires --follow-amr ID")
 logs = Path("fdw_sim/logs").resolve()
 logs.mkdir(parents=True, exist_ok=True)
 stamp = time.strftime("%Y%m%d_%H%M%S") + f"_{os.getpid()}"
@@ -103,10 +109,17 @@ def workshop(rows):
     print("[SPARK REVIEW] Logical disposition passed, 3/3 dock measurements. Physical workshop handoff unverified.")
 
 
+transfer_flags = ["--headless"] if args.headless else []
+if args.capture_transfer:
+    transfer_flags.append("--capture-transfer")
 transfer_report = run("transfer", ["scripts/run_gripper_motion_test.py", "--mounted-on-fanuc", "--grasp-test",
-                                   "--transfer-test", "--drive-damping-scale", "10", *sys.argv[1:]],
+                                   "--transfer-test", "--drive-damping-scale", "10", *transfer_flags],
                       "[GRIPPER MOTION] saved: ", "gripper_motion_*.json", transfer)
 display = ["--headless"] if args.headless else ["--gui", "--realtime", "--keep-alive"]
+if args.follow_amr:
+    display.extend(["--follow-amr", args.follow_amr])
+if args.capture_amr:
+    display.append("--capture-amr")
 run("workshop", ["scripts/run_poc1_level2_2.py", "--config", "fdw_sim/config/poc1_quality_disposition.yaml",
                  "--transfer-report", str(transfer_report),
                  "--real-robot", "--motion-execution", "schematic", *display],
