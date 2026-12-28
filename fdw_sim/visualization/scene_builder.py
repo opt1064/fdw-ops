@@ -2434,6 +2434,68 @@ class SceneBuilder:
         path = self._amr_prims.get(amr_id)
         return self._get_world_geometry_height(path, centered=False) if path else None
 
+    def get_amr_deck(self, amr_id: str, asset_name: str) -> Optional[dict]:
+        """Measure the load plane above the vehicle origin, independent of sensors and wheels."""
+        if asset_name not in ("mir100", "placeholder"):
+            return None  # Other assets use the legacy configured payload center.
+        import numpy as np
+        from pxr import UsdGeom
+        from fdw_sim.visualization.navigation_geometry import stage_meters_per_unit
+
+        root = self._amr_prims[amr_id]
+        meters = stage_meters_per_unit(self._stage)
+        origin = self.local_point_to_world_meters((0., 0., 0.), root)
+        cache = UsdGeom.XformCache()
+        paths = [root + "/Body"] if asset_name == "placeholder" else [
+            f"{root}/Geometry/base_footprint/{name}/{name}" for name in ("mir_100_base", "mir_100_base_1")]
+        heights, areas = [], []
+        for path in paths:
+            prim = self._stage.GetPrimAtPath(path)
+            if not prim or not prim.IsLoaded() or not prim.IsActive():
+                raise ValueError(f"missing AMR deck geometry: {path}")
+            if asset_name == "placeholder":
+                cube = UsdGeom.Cube(prim)
+                if not cube or cube.GetSizeAttr().Get() <= 0:
+                    raise ValueError(f"invalid placeholder body: {path}")
+                points = np.array([[-1,-1,1], [1,-1,1], [1,1,1], [-1,1,1]]) * (cube.GetSizeAttr().Get()/2)
+                indices = np.array([[0, 1, 2], [0, 2, 3]])
+            else:
+                mesh = UsdGeom.Mesh(prim)
+                if not mesh or mesh.GetSubdivisionSchemeAttr().Get() != UsdGeom.Tokens.none or mesh.GetHoleIndicesAttr().Get():
+                    raise ValueError(f"unexpected MiR deck mesh: {path}")
+                points = np.asarray(mesh.GetPointsAttr().Get(), dtype=float)
+                counts = np.asarray(mesh.GetFaceVertexCountsAttr().Get())
+                indices = np.asarray(mesh.GetFaceVertexIndicesAttr().Get())
+                if (points.ndim != 2 or points.shape[1] != 3 or not counts.size or not np.all(counts == 3)
+                        or indices.size != 3*counts.size or indices.min() < 0 or indices.max() >= len(points)):
+                    raise ValueError(f"invalid MiR deck triangles: {path}")
+                indices = indices.reshape(-1, 3)
+
+            xf = np.asarray(cache.GetLocalToWorldTransform(prim))
+            points = (points @ xf[:3, :3] + xf[3, :3])*meters - origin
+            top = float(points[:, 2].max())
+            if not np.isfinite(points).all() or top <= 0:
+                raise ValueError(f"invalid deck height: {path}")
+            faces = points[indices]
+            xy = faces[faces[:, :, 2].min(axis=1) >= top - 1e-6, :, :2]
+            # Positive projected area selects upward triangles. Test the origin
+            # against all three oriented edges, excluding degenerate triangles.
+            nxt = np.roll(xy, -1, axis=1)
+            sides = xy[:, :, 0]*nxt[:, :, 1] - xy[:, :, 1]*nxt[:, :, 0]
+            areas_m2 = sides.sum(axis=1)/2
+            area = float(areas_m2[areas_m2 > 0].sum())
+            # The MiR visual and guide meshes must independently present a
+            # broad horizontal face, not a bolt or a narrow rail at the top.
+            if (not np.any((areas_m2 > 0) & (sides >= -1e-10).all(axis=1))
+                    or (asset_name == "mir100" and area < (2*DEFAULT_PART_SIZE*PIPE_RADIUS_RATIO)**2)):
+                raise ValueError(f"no flat load surface at AMR center: {path}")
+            heights.append(top)
+            areas.append(area)
+        if max(heights) - min(heights) > 1e-6:
+            raise ValueError(f"MiR visual and guide deck heights disagree: {root}")
+        return {"source": asset_name, "height_m": max(heights), "paths": paths,
+                "flat_area_m2": areas, "physical_contact_verified": False}
+
     def get_part_height(self, part_id: str) -> Optional[float]:
         """Full origin-centred vertical envelope, including geometry offsets."""
         path = self._part_prims.get(part_id)

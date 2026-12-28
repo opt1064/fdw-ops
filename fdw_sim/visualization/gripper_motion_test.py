@@ -312,7 +312,7 @@ def inspect_motion_prerequisites(stage):
 
 def run_gripper_cycle(read_joint, command, read_pads, step, stop, limits, *, dt=1/60,
                        realtime=False, is_running=lambda: True, read_velocity=None,
-                       settle_initial=False, initial_target=None, read_command=None):
+                       settle_initial=False, initial_target=None, read_command=None, sample_jaws=None):
     """Commands only one measured joint; pad positions are measured in the base frame."""
     report = {"status": "FAILED", "errors": [], "legs": [], "samples": [],
               "motion_commands_issued": False, "physical_grasp_verified": False,
@@ -384,6 +384,9 @@ def run_gripper_cycle(read_joint, command, read_pads, step, stop, limits, *, dt=
         axis /= span
         report.update(initial_joint_rad=baseline, initial_pad_positions_m=initial.tolist(), initial_pad_span_m=span,
                       limits_rad=list(limits), open_target_rad=open_target, planned_legs=4)
+        if sample_jaws:
+            sample_jaws("open", baseline)
+            last_sample = baseline
         previous = open_target
         for cycle in (1, 2):
             for label, target in (("partial_close", closed), ("return_open", open_target)):
@@ -412,6 +415,10 @@ def run_gripper_cycle(read_joint, command, read_pads, step, stop, limits, *, dt=
                         row["last_feedback"]["drive_command"] = read_command()
                     if abs(q-baseline) > math.radians(15) or tracking > math.radians(8):
                         raise RuntimeError("excessive primary joint excursion/tracking error")
+                    if (sample_jaws and cycle == 1 and label == "partial_close"
+                            and q >= last_sample + math.radians(.5)):
+                        sample_jaws("close", q)
+                        last_sample = q
                     if tick % max(1, round(0.1/dt)) == 0:
                         report["samples"].append({"cycle": cycle, "leg": label, "time_sec": (tick+1)*dt,
                                                   "command_rad": requested, "measured_rad": q,
@@ -431,6 +438,8 @@ def run_gripper_cycle(read_joint, command, read_pads, step, stop, limits, *, dt=
                         if label == "partial_close":
                             if projections[0] < 0.001 or projections[1] > -0.001 or span-current_span < 0.002:
                                 raise RuntimeError("both fingers must independently move inward and reduce pad-center span")
+                            if sample_jaws and cycle == 1 and q > last_sample + 1e-6:
+                                sample_jaws("close", q)
                         elif float(np.max(np.linalg.norm(movement, axis=1))) > 0.002:
                             raise RuntimeError("fingers did not return to their initial measured positions")
                         row.update(status="PASSED", measured_joint_rad=q, measured_pad_positions_m=pads.tolist(),

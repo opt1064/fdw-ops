@@ -42,6 +42,75 @@ def _ik(chain, base, tool, limits, goal, seed):
     raise ValueError("no converged pose with this seed")
 
 
+def _jaw_alignment(snapshots, payload, rotation, buffer_gap):
+    """Project unloaded extent corners onto the hypothetical horizontal support.
+
+    The part stays on its authored centerline. Interpolate only the TCP height
+    at the first pair of samples bracketing the pipe diameter. Bound clearance
+    using the actual measured corners through both ends of that bracket.
+    """
+    result = dict(status="UNAVAILABLE", sample_count=0,
+                  scope="unloaded sampled bounds above flat supports, no contact or continuous sweep")
+    if snapshots is None or (isinstance(snapshots, list) and not snapshots):
+        return dict(result, error="no jaw geometry; center-only IK")
+    try:
+        if not isinstance(snapshots, list):
+            raise ValueError("jaw geometry must be a list of measurements")
+        diameters = np.asarray(payload["transverse_diameters_m"], float)
+        if (diameters.shape != (2,) or not np.isfinite(diameters).all() or min(diameters) <= 0
+                or abs(diameters[0]-diameters[1]) > 1e-5
+                or not math.isclose(2*payload["half_height_world_m"], diameters[0], abs_tol=1e-5)):
+            raise ValueError("expected a circular pipe with consistent diameter and height")
+        diameter = float(max(diameters))
+        result["pipe_diameter_m"] = diameter
+        lowest = math.inf
+        for i, sample in enumerate(snapshots):
+            angle = float(sample["measured_gripper_rad"])
+            pads = np.asarray(sample["pads_tcp_m"], float)
+            corners = np.asarray(sample["all_corners_tcp_m"], float)
+            if (sample["phase"] != ("close" if i else "open") or not math.isfinite(angle)
+                    or pads.shape != (2, 8, 3) or not np.isfinite(pads).all()
+                    or corners.ndim != 2 or corners.shape[1] != 3 or len(corners) < 16
+                    or len(corners) % 8 or (i and len(corners) != corner_count)
+                    or not np.isfinite(corners).all()):
+                raise ValueError("invalid open/closing jaw snapshot")
+            corner_count = len(corners)
+            pads = pads @ rotation.T
+            if np.any(np.ptp(pads, axis=1) <= 0):
+                raise ValueError("empty fingertip extent")
+            left, right = sorted(pads, key=lambda pad: pad[:, 0].mean())
+            a, b = float(max(left[:, 0])), float(min(right[:, 0]))
+            gap, height = b-a, -float(pads[:, :, 2].mean())
+            if not all(map(math.isfinite, (gap, height))):
+                raise ValueError("nonfinite projected fingertip bounds")
+            lowest = min(lowest, float((corners @ rotation[2]).min()), float(pads[:, :, 2].min()))
+            result["sample_count"] = i+1
+            if i == 0:
+                margin = min(-a, b) - diameter/2
+                result.update(open_gap_m=gap, minimum_open_side_clearance_m=margin)
+                if margin <= 0:
+                    return dict(result, status="EXCLUDED_BY_GEOMETRY", error="opened pads do not clear pipe")
+            elif gap <= diameter:
+                if angle <= last_angle or gap <= 0:
+                    raise ValueError("invalid jaw closure around target diameter")
+                fraction = (last_gap-diameter)/(last_gap-gap)
+                shift = last_height + fraction*(height-last_height)
+                # Orientation is fixed, and lift/carry never go below either
+                # endpoint. Staging assumes a tangent support at the pipe bottom.
+                before = lowest + payload["half_height_world_m"] + min(0., buffer_gap)
+                after = before + shift
+                result.update(tcp_height_offset_m=shift, bracketing_gaps_m=[last_gap, gap],
+                              minimum_support_clearance_before_m=before,
+                              minimum_support_clearance_after_m=after)
+                if after <= 0:
+                    return dict(result, status="EXCLUDED_BY_GEOMETRY", error="gripper bounds reach support plane")
+                return dict(result, status="MEASURED_CANDIDATE")
+            last_angle, last_gap, last_height = angle, gap, height
+        raise ValueError("unloaded close samples do not bracket pipe diameter")
+    except (KeyError, TypeError, ValueError) as exc:
+        return dict(result, error=str(exc))
+
+
 def evaluate_handoff_candidate(row, transfer):
     """Screen a center pick and sample a hypothetical front support in the bench frame.
 
@@ -49,13 +118,15 @@ def evaluate_handoff_candidate(row, transfer):
     to that support or from the initial robot pose to the pickup is assumed.
     """
     result = dict(status="UNAVAILABLE", motion_commands_issued=False, collision_verified=False,
+                  dock_to_staging_verified=False,
                   physical_handoff_verified=False, tcp_calibration_verified=False,
                   scope="hypothetical staging support to input only; no AMR unloading, approach, "
                         "contact, self-collision, environment collision or dynamics check")
     try:
         if row["status"] != "MEASURED" or transfer["status"] != "PASSED_SIMULATED_GRASP_TRANSFER_PLACE":
             raise ValueError("completed transfer and measured dock required")
-        model = transfer["grasp_test"]["fixture"]["lift_plan"]["model"]
+        fixture = transfer["grasp_test"]["fixture"]
+        model = fixture["lift_plan"]["model"]
         screen = row["reach_screen"]
         base = _pose(screen["base_world_matrix_m"])
         limits = np.asarray(model["limits_rad"], float)
@@ -95,10 +166,25 @@ def evaluate_handoff_candidate(row, transfer):
         _pose(goal)
         pick = goal.copy()
         pick[1, 3] -= .6
+        delta = pick[:3, 3] - row["payload_center_world_m"]
+        result.update(staging_center_world_m=pick[:3, 3].tolist(), lift_m=.12, carry_m=.6,
+                      dock_to_staging_horizontal_m=math.hypot(*delta[:2]),
+                      dock_to_staging_vertical_m=float(delta[2]))
+        snapshots = fixture.get("jaw_geometry")
+        jaws = _jaw_alignment(snapshots, payload, goal[:3, :3], row["destination_vertical_gap_to_buffer_m"])
+        result["jaw_alignment"] = jaws
+        if snapshots is not None and snapshots != [] and jaws["status"] != "MEASURED_CANDIDATE":
+            raise ValueError(jaws["error"])
+        shift = jaws.get("tcp_height_offset_m", 0.)
+        if jaws["status"] == "MEASURED_CANDIDATE":
+            dock_tcp = np.asarray(row["payload_center_world_m"], float) + [0., 0., shift]
+            result["minimum_aligned_pick_shortfall_m"] = max(0., math.dist(dock_tcp, pivot) - radius - length)
+        goal[2, 3] += shift
+        pick[2, 3] += shift
+        result.update(staging_tcp_world_m=pick[:3, 3].tolist(), destination_tcp_world_m=goal[:3, 3].tolist())
         high, across = pick.copy(), goal.copy()
         high[2, 3] += .12
         across[2, 3] += .12
-        result.update(staging_center_world_m=pick[:3, 3].tolist(), lift_m=.12, carry_m=.6)
         seed = np.deg2rad([30, 0, 160, 0, 90, -90])
         samples, errors = [], []
         for a, b, segments in ((pick, high, 12), (high, across, 60), (across, goal, 12)):

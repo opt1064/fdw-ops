@@ -74,7 +74,7 @@ class WorkshopVizConfig:
 
     # Level 2.4: AMR 실제 주행 + 로봇팔 pick-and-place
     amr_dock_offset: Tuple[float, float] = (0.0, -1.3)  # 셀 중심 기준 AMR 정차 위치 오프셋
-    amr_deck_height: float = 0.28            # 부품이 AMR 적재함 위에 놓이는 높이(m)
+    amr_deck_height: float = 0.28            # 상판 형상 미지원 자산의 기존 부품 중심 높이(m)
     pick_place_travel_time_sec: float = 3.0  # AMR -> 작업대 운반 구간 소요 시간
     pick_place_approach_height: float = 0.3  # pick/place 시 위아래로 여유를 두는 높이
 
@@ -172,6 +172,8 @@ class WorkshopVisualizer:
         # Level 2.4: AMR 실 주행 + pick-and-place
         # amr_id -> 마지막으로 처리한 last_delivered_command_id (중복 처리 방지)
         self._amr_last_seen_delivery: Dict[str, str] = {}
+        self._amr_decks: Dict[str, dict] = {}
+        self._part_heights: Dict[str, float] = {}
         self.handoff_geometry_reports: List[dict] = []
         # cell_id -> part awaiting explicitly schematic logical placement
         self._active_pick_place: Dict[str, str] = {}
@@ -495,6 +497,7 @@ class WorkshopVisualizer:
         # AMR 배치 — 실 USD(NovaCarter 등) 우선, 실패 시 cube placeholder
         measured_footprints = []
         measured_heights = []
+        self._amr_decks.clear()
         for a in self._pending_amrs:
             placed = None
             if self.config.use_real_amr:
@@ -519,6 +522,15 @@ class WorkshopVisualizer:
             if height is None or not math.isfinite(height) or height <= 0:
                 raise RuntimeError("Cannot measure loaded AMR height; refusing transport")
             measured_heights.append(height)
+            measure = getattr(self.scene, "get_amr_deck", None)
+            if callable(measure):
+                asset = self.config.amr_asset_name if placed is not None else "placeholder"
+                deck = measure(a["amr_id"], asset)
+                if deck is not None:
+                    if not 0 < deck["height_m"] <= height + 1e-6:
+                        raise ValueError(f"deck outside measured AMR height: {a['amr_id']}")
+                    self._amr_decks[a["amr_id"]] = deck
+                    logger.info("[VIS] measured deck %s: %s", a["amr_id"], deck)
 
         if measured_footprints and self._material_cell is not None:
             footprint = tuple(max(self.config.amr_footprint_size[i],
@@ -528,8 +540,10 @@ class WorkshopVisualizer:
                 raise ValueError("invalid configured payload/deck height")
             # The scene's composed USD geometry is authoritative. Never fall
             # back to a rack-free map if references/bounds cannot be measured.
+            deck_height = max(self._amr_decks.get(a["amr_id"], {}).get("height_m", self.config.amr_deck_height)
+                              for a in self._pending_amrs)
             navigation = self.scene.get_static_navigation_map(robot_height_m=max(
-                *measured_heights, self.config.amr_deck_height + self.config.amr_payload_height_m))
+                *measured_heights, deck_height + self.config.amr_payload_height_m))
             if navigation is None:
                 raise RuntimeError("Cannot measure static navigation map; refusing transport")
             from fdw_sim.cells.material.navigation_setup import select_transport_positions
@@ -683,6 +697,7 @@ class WorkshopVisualizer:
             else:
                 self._material_cell.payload_geometry_issues.pop(part_id, None)
                 self._material_cell.validated_payloads.add(part_id)
+                self._part_heights[part_id] = height
         self._part_locations[part_id] = cell_id
         self._part_types[part_id] = part_type
         self._known_rack_parts.add(part_id)
@@ -693,6 +708,7 @@ class WorkshopVisualizer:
         self.scene.remove_part(part_id)
         self._part_locations.pop(part_id, None)
         self._part_types.pop(part_id, None)
+        self._part_heights.pop(part_id, None)
 
     # ========================================================================
     # 매 step 업데이트
@@ -886,8 +902,15 @@ class WorkshopVisualizer:
             pos = self._amr_current_world_pos(amr)
             self.scene.move_amr(amr.amr_id, pos, heading=amr.heading)
             if (amr.payload_part_id and amr.payload_part_id not in self._active_pick_place.values()):
+                deck = self._amr_decks.get(amr.amr_id)
+                center_height = self.config.amr_deck_height
+                if deck is not None:
+                    height = self._part_heights.get(amr.payload_part_id)
+                    if height is None:
+                        raise RuntimeError(f"unmeasured AMR payload: {amr.payload_part_id}")
+                    center_height = deck["height_m"] + height / 2
                 getattr(self.scene, "move_part_world", self.scene.move_part)(amr.payload_part_id,
-                                     (pos[0], pos[1], pos[2] + self.config.amr_deck_height))
+                                     (pos[0], pos[1], pos[2] + center_height))
             cmd_id = amr.last_delivered_command_id
             if cmd_id and self._amr_last_seen_delivery.get(amr.amr_id) != cmd_id:
                 self._amr_last_seen_delivery[amr.amr_id] = cmd_id
@@ -904,6 +927,17 @@ class WorkshopVisualizer:
             from fdw_sim.visualization.handoff_geometry import measure_handoff_geometry
             report = measure_handoff_geometry(self.scene, to_cell, part_id,
                 self._input_buffer_pos(to_cell), self.config.robot_name if self.config.use_real_robot else None)
+            deck = self._amr_decks.get(amr_id)
+            if deck is not None:
+                top = amr_pos[2] + deck["height_m"]
+                report["amr_deck"] = dict(deck, top_world_z_m=top, payload_bottom_gap_m=None)
+                center = report["payload_center_world_m"]
+                if center is not None:
+                    gap = center[2] - report["payload"]["half_height_world_m"] - top
+                    report["amr_deck"]["payload_bottom_gap_m"] = gap
+                    if abs(gap) > 1e-6:
+                        report["status"] = "PARTIAL"
+                        report["errors"].append(f"AMR payload/deck vertical gap {gap:.6f} m")
             report.update(cell_id=to_cell, part_id=part_id, amr_id=amr_id, transfer_id=transfer_id,
                           motion_execution=self.config.motion_execution if self.config.use_real_robot
                           else "logical-no-robot")

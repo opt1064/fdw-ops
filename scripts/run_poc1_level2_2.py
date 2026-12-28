@@ -50,6 +50,18 @@ def save_handoff_geometry(sim, transfer_report=None):
             candidate = evaluate_handoff_candidate(row, transfer)
             row["candidate"] = candidate
             row["transfer_report"] = transfer_report.name
+            deck = row.get("amr_deck", {})
+            if deck.get("payload_bottom_gap_m") is not None:
+                print(f"[HANDOFF] {row['part_id']} {deck['source']} deck height "
+                      f"{1000*deck['height_m']:.3f} mm, pipe bottom gap "
+                      f"{1000*deck['payload_bottom_gap_m']:.3f} mm")
+            jaws = candidate.get("jaw_alignment", {})
+            if jaws.get("status") == "MEASURED_CANDIDATE":
+                print(f"[HANDOFF] unloaded jaw screen: TCP height offset "
+                      f"{1000*jaws['tcp_height_offset_m']:.2f} mm, sampled support clearance "
+                      f"{1000*jaws['minimum_support_clearance_after_m']:.2f} mm")
+            elif jaws.get("error"):
+                print(f"[HANDOFF] unloaded jaw screen: {jaws['error']}")
             if candidate.get("direct_center_pick") == "EXCLUDED_BY_DISTANCE":
                 row["blockers"].append("center_beyond_measured_tool_reach")
                 print(f"[HANDOFF] {row['part_id']} center pick outside reach by at least "

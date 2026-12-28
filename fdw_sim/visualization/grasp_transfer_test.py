@@ -162,6 +162,27 @@ def gripper_collision_world_points(stage, mount, *, expected_paths=None):
     return np.vstack(points), paths
 
 
+def jaw_geometry_snapshot(stage, mount, pad_paths, phase, angle):
+    """Sample the moving pad and body extents in the uncalibrated grasp frame."""
+    from pxr import UsdGeom
+    from fdw_sim.visualization.robot_model_export import _usd_rigid_matrix
+
+    if phase not in ("open", "close") or not math.isfinite(angle) or len(set(pad_paths)) != 2:
+        raise ValueError("expected two distinct pads and a measured open/closing angle")
+    tcp = _usd_rigid_matrix(UsdGeom.XformCache(), stage.GetPrimAtPath(mount["tcp_candidate_path"]),
+                            UsdGeom.GetStageMetersPerUnit(stage))
+    points, paths = gripper_collision_world_points(stage, mount)
+    boxes = ((points - tcp[:3, 3]) @ tcp[:3, :3]).reshape(len(paths), 8, 3)
+    pads = []
+    for pad in pad_paths:
+        matching = [i for i, path in enumerate(paths) if path == pad or path.startswith(pad + "/")]
+        if len(matching) != 1:
+            raise ValueError(f"expected one collision shape at {pad}")
+        pads.append(boxes[matching[0]].tolist())
+    return {"phase": phase, "measured_gripper_rad": float(angle), "pads_tcp_m": pads,
+            "all_corners_tcp_m": boxes.reshape(-1, 3).tolist(), "collision_paths": paths}
+
+
 def object_top_world_z(object_pose, fixture):
     pose = np.array(object_pose, dtype=float)
     if pose.shape != (4, 4) or not np.isfinite(pose).all():

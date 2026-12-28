@@ -76,6 +76,22 @@ def test_primary_joint_motion_alone_cannot_pass_when_right_finger_stays_still():
     assert plant.commands[-1] == plant.q
 
 
+def test_jaw_snapshots_sample_first_measured_close_without_changing_commands():
+    plant, control = Plant(), Plant()
+    samples = []
+    def record(phase, angle):
+        assert angle == plant.read()
+        samples.append((phase, angle))
+    result = run(plant, sample_jaws=record)
+    run(control)
+    assert plant.commands == control.commands
+    assert result["passed_legs"] == 4
+    assert samples[0] == ("open", result["initial_joint_rad"])
+    assert len(samples) >= 15 and all(phase == "close" for phase, _ in samples[1:])
+    assert np.all(np.diff([angle for _, angle in samples]) > 0)
+    assert samples[-1][1] == pytest.approx(result["legs"][0]["measured_joint_rad"], abs=1e-6)
+
+
 def test_frozen_joint_feedback_times_out_and_pauses():
     plant = Plant()
     plant.stuck = True

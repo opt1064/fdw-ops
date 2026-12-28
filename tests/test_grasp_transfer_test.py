@@ -7,7 +7,7 @@ from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 from fdw_sim.visualization.grasp_transfer_test import (
     plan_transfer, create_target_support, audit_target_clearance,
-    gripper_collision_world_points, plan_empty_return,
+    gripper_collision_world_points, jaw_geometry_snapshot, plan_empty_return,
 )
 from fdw_sim.visualization.physical_grasp_test import ContactEvidence, run_contact_grasp
 from fdw_sim.visualization.mounted_arm_motion_test import MovingArmController
@@ -286,3 +286,29 @@ def test_empty_collision_group_blocks_return_even_if_another_shape_is_present():
     UsdPhysics.CollisionAPI.Apply(UsdGeom.Xform.Define(stage, "/Grip/Missing").GetPrim())
     with pytest.raises(ValueError, match="empty gripper return collision bounds"):
         gripper_collision_world_points(stage, {"gripper_root_path": "/Grip"})
+
+
+def test_jaw_samples_follow_tcp_orientation_and_require_unambiguous_pad_shapes():
+    stage = Usd.Stage.CreateInMemory()
+    UsdGeom.SetStageMetersPerUnit(stage, .01)
+    root = UsdGeom.Xform.Define(stage, "/Grip")
+    root.AddTranslateOp().Set((100, 200, 300))
+    root.AddRotateYOp().Set(90)
+    UsdGeom.Xform.Define(stage, "/Grip/TCP").AddTranslateOp().Set((0, 0, 16))
+    mount = {"gripper_root_path": "/Grip", "tcp_candidate_path": "/Grip/TCP"}
+    paths = ["/Grip/Left", "/Grip/Right"]
+    for path, y in zip(paths, [-7, 7]):
+        pad = UsdGeom.Cube.Define(stage, path + "/Shape")
+        pad.CreateSizeAttr(2)
+        pad.AddTranslateOp().Set((0, y, 18))
+        pad.AddScaleOp().Set((1, 1, 3))
+        UsdPhysics.CollisionAPI.Apply(pad.GetPrim())
+    sample = jaw_geometry_snapshot(stage, mount, paths, "open", .07)
+    pads = np.array(sample["pads_tcp_m"])
+    assert pads.shape == (2, 8, 3)
+    assert pads[1, :, 1].min() - pads[0, :, 1].max() == pytest.approx(.12)
+    assert pads[:, :, 2].mean() == pytest.approx(.02)
+    assert np.max(np.array(sample["all_corners_tcp_m"])[:, 2]) == pytest.approx(.05)
+    UsdPhysics.CollisionAPI.Apply(UsdGeom.Cube.Define(stage, paths[0] + "/Other").GetPrim())
+    with pytest.raises(ValueError, match="one collision shape"):
+        jaw_geometry_snapshot(stage, mount, paths, "close", .13)

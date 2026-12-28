@@ -54,7 +54,10 @@ def main():
     diagnostics = ExperimentLog(args.output_dir)
     print(f"[GRIPPER MOTION] durable events: {diagnostics.events}", flush=True)
     from isaacsim import SimulationApp
+    # Explicit PhysX stepping writes the live link poses to USD while paused.
+    # Render directly from the same stage, including instanced tool meshes.
     app = SimulationApp({"headless": args.headless,
+                         "extra_args": ["--/app/useFabricSceneDelegate=false"],
                          "disable_viewport_updates": args.headless and not args.capture_transfer})
     exit_code = 2
     world, source = None, args.usd
@@ -243,8 +246,13 @@ def main():
                                         lambda: omni.physx.get_physx_interface().update_transformations(False, True),
                                         app.update, omni.timeline.get_timeline_interface().is_playing,
                                         stage_id=setup["usd_stage_id"], dt=dt)
+            jaw_geometry = []
+            def sample_jaws(phase, angle):
+                from fdw_sim.visualization.grasp_transfer_test import jaw_geometry_snapshot
+                jaw_geometry.append(jaw_geometry_snapshot(stage, mount, setup["pad_paths"], phase, angle))
             report = run_gripper_cycle(read_joint, servo.command, read_pads, stepper.step, world.pause,
                                        setup["limit_rad"], dt=dt, realtime=not args.headless, is_running=app.is_running,
+                                       sample_jaws=sample_jaws if args.transfer_test else None,
                                        read_velocity=read_velocity, settle_initial=True,
                                        initial_target=np.deg2rad(4), read_command=lambda: dict(servo.last))
             setup.update(stepper.diagnostics())
@@ -300,6 +308,8 @@ def main():
                     gain_methods = ("get_dof_stiffnesses", "get_dof_dampings", "get_dof_max_forces")
                     gains = {name: np.array(getattr(art._view, name)(), copy=True) for name in gain_methods}
                     fixture = create_grasp_fixture(stage, mount, setup["pad_paths"])
+                    if args.transfer_test:
+                        fixture["jaw_geometry"] = jaw_geometry
                     setup["grasp_fixture"] = fixture
                     model = UsdMountedArmModel(stage, mount)
                     current_arm = initial_q[arm_guard.indices]
@@ -461,6 +471,14 @@ def main():
             summary["arm_motion"] = {k: v for k, v in summary["arm_motion"].items() if k != "samples"}
         if "grasp_test" in summary:
             summary["grasp_test"] = {k: v for k, v in summary["grasp_test"].items() if k != "samples"}
+        # Both fixture references are preserved in the full JSON. Keep the
+        # per-corner measurements out of the interactive console.
+        for section, key in (("setup", "grasp_fixture"), ("grasp_test", "fixture")):
+            fixture_data = summary.get(section, {}).get(key)
+            if fixture_data and "jaw_geometry" in fixture_data:
+                compact = dict(fixture_data)
+                compact["jaw_sample_count"] = len(compact.pop("jaw_geometry"))
+                summary[section] = dict(summary[section], **{key: compact})
         print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
         exit_code = 0 if report["status"] in (
             "PASSED_UNLOADED_GRIPPER_CYCLE", "PASSED_MOUNTED_UNLOADED_GRIPPER_CYCLE",
