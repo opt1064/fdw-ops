@@ -174,7 +174,7 @@ class ToolLocks:
         if not self.joints[new].GetJointEnabledAttr().Set(True):
             raise RuntimeError("lock failed")
 
-    def observe(self, model, q, clamps):
+    def observe(self, model, q, clamps=None):
         from pxr import UsdGeom
         from .robot_model_export import _usd_rigid_matrix
         from .lula_model_validation import _pose_error
@@ -188,11 +188,12 @@ class ToolLocks:
         grip = read(self.mount["gripper_base_path"])
         torch = read(self.rack["torch_path"])
         tcp = read(self.rack["tcp_path"])
-        delta = np.array([read(p)[:3, 3] for p in clamps["body_paths"]])-clamps["open_centers_m"]
-        stroke = np.sum(delta*clamps["inward_axes"], axis=1)
         row = dict(locks=self.state(), flange_m=flange[:3, 3].tolist(), gripper_xyz_m=grip[:3, 3].tolist(),
                    torch_xyz_m=torch[:3, 3].tolist(), torch_tcp_m=tcp[:3, 3].tolist(),
-                   torch_rise_m=float(torch[2, 3]-TORCH[2]), clamp_stroke_m=stroke.tolist())
+                   torch_rise_m=float(torch[2, 3]-TORCH[2]))
+        if clamps is not None:
+            delta = np.array([read(p)[:3, 3] for p in clamps["body_paths"]])-clamps["open_centers_m"]
+            row["clamp_stroke_m"] = np.sum(delta*clamps["inward_axes"], axis=1).tolist()
         for key, actual, expected in (
                 ("fk", flange, model.predict(q)[0]),
                 ("gripper_mount", grip, flange @ self.mount["desired_flange_to_base_matrix_m"]),

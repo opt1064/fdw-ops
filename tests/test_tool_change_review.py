@@ -37,8 +37,17 @@ mock_isaac() {
             if [[ "$FAULT" == exit ]]; then return 7; fi ;;
         scripts/run_tool_change.py)
             if [[ "$FAULT" == bad_change ]]; then echo '[CHANGE] FAILED []'; return 0; fi
+            local change_report="${@: -1}/tool_change_x.json"
+            if [[ "$FAULT" == old_change ]]; then change_report=tool_change_stale.json; fi
+            echo '{}' >"$change_report"
+            echo "[CHANGE] saved: $change_report"
+            if [[ "$FAULT" == dup_change ]]; then echo "[CHANGE] saved: $change_report"; fi
             echo '[CHANGE] PASSED_SIMULATED_TOOL_CHANGE []'
             if [[ "$FAULT" == late_exit ]]; then return 9; fi ;;
+        scripts/run_weld_trace.py)
+            if [[ "$FAULT" == bad_trace ]]; then echo '[WELD] FAILED []'; return 0; fi
+            echo '[WELD] PASSED_SIMULATED_WELD_TRACE []'
+            if [[ "$FAULT" == trace_exit ]]; then return 7; fi ;;
         *) return 99 ;;
     esac
 }
@@ -90,3 +99,20 @@ def test_no_false_tool_change_success(tmp_path, fault):
     if fault in ("exit", "late_exit"):
         assert p.returncode == (7 if fault == "exit" else 9)
     assert "Clamping and tool change passed." not in p.stdout
+
+
+@pytest.mark.parametrize("mode", [[], ["--headless"], ["--capture"]])
+def test_weld_trace_uses_same_run_only(tmp_path, mode):
+    p, calls = run(tmp_path, ["--weld-trace", *mode])
+    assert p.returncode == 0 and len(calls) == 4, p
+    out = calls[1].split()[-1]
+    assert "--transfer" in calls[1].split()
+    assert calls[3].split() == ["scripts/run_weld_trace.py", *mode, "--change-report",
+                                out+"/tool_change_x.json", "--output-dir", out]
+
+
+@pytest.mark.parametrize("fault", ["bad_change", "old_change", "dup_change", "bad_trace", "trace_exit"])
+def test_weld_trace_rejects_missing_evidence(tmp_path, fault):
+    p, calls = run(tmp_path, ["--weld-trace"], fault)
+    assert p.returncode != 0 and "Circumferential tracking passed" not in p.stdout
+    assert len(calls) == (4 if fault in ("bad_trace", "trace_exit") else 3)

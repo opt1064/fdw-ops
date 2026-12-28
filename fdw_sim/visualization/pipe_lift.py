@@ -66,7 +66,7 @@ def targets(path, phase, fraction):
     return path[i] + (x-i)*(path[i+1]-path[i]), math.radians(4 + 13*grip)
 
 
-def initialize_arm(stage, mount, model, q):
+def initialize_arm(stage, mount, model, q, *, parked_gripper=None):
     """Author the initial arm pose once, before creating any physics views."""
     from pxr import Gf, Usd, UsdGeom, UsdPhysics, Sdf
     from fdw_sim.visualization.robot_model_export import _usd_rigid_matrix
@@ -100,7 +100,9 @@ def initialize_arm(stage, mount, model, q):
     base = stage.GetPrimAtPath(mount["gripper_base_path"])
     cache = UsdGeom.XformCache()
     base_to_root = np.linalg.inv(_usd_rigid_matrix(cache, base, meters)) @ _usd_rigid_matrix(cache, gripper, meters)
-    position(gripper, model.predict(q)[0] @ mount["desired_flange_to_base_matrix_m"] @ base_to_root)
+    hand = (model.predict(q)[0] @ mount["desired_flange_to_base_matrix_m"] if parked_gripper is None
+            else parked_gripper)
+    position(gripper, hand @ base_to_root)
 
 
 def tube_mesh(radius, length, wall, n=64):

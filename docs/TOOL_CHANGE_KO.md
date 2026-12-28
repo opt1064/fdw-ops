@@ -1,5 +1,7 @@
 # 용접 지그 클램핑과 그리퍼·토치 자동 교환
 
+장착 후 [회전 지그와 토치 TCP의 원주 경로 추종](WELD_TRACE_KO.md)까지 확인하려면 `bash scripts/run_pipe_review.sh --weld-trace`를 실행한다.
+
 ## DGX Spark에서 확인하기
 
 [이송 시험](PIPE_TRANSFER_KO.md)과 같은 Isaac Sim 환경에서 실행한다. 아래 명령은 도크 관측, 정차한 AMR에서 작업대로 이송, 클램핑과 공구 교환 시험을 순서대로 실행한다. 각 단계는 별도 Isaac 프로세스로 열리며 앞 단계가 실패하면 다음 단계를 중단한다.

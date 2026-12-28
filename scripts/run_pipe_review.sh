@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A fresh Isaac process for the workshop, pipe motion and optional tool change.
+# Fresh Isaac processes for workshop, pipe motion, tool change and rotary trace.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 : "${ISAACSIM_PYTHON_EXE:?Set ISAACSIM_PYTHON_EXE to the Isaac Sim Python executable}"
@@ -7,15 +7,17 @@ workshop=(--gui --follow-amr AMR_01)
 lift=()
 scenario=LIFT
 change=false
+trace=false
 mode=""
 for option in "$@"; do
     case "$option" in
         --transfer) scenario=TRANSFER ;;
         --tool-change) scenario=TRANSFER; change=true ;;
+        --weld-trace) scenario=TRANSFER; change=true; trace=true ;;
         --headless|--capture)
             if [[ -n "$mode" ]]; then echo 'Choose one display mode' >&2; exit 2; fi
             mode=$option ;;
-        *) echo "Usage: bash scripts/run_pipe_review.sh [--transfer | --tool-change] [--headless | --capture]" >&2; exit 2 ;;
+        *) echo "Usage: bash scripts/run_pipe_review.sh [--transfer | --tool-change | --weld-trace] [--headless | --capture]" >&2; exit 2 ;;
     esac
 done
 if [[ "$mode" == --headless ]]; then workshop=(--headless); lift+=(--headless); fi
@@ -49,4 +51,17 @@ if [[ "$change" == true ]]; then
         --transfer-report "${reports[0]}" --output-dir "$run" 2>&1 | tee "$run/change.log"
     grep -Fxq '[CHANGE] PASSED_SIMULATED_TOOL_CHANGE []' "$run/change.log"
     echo "[PIPE REVIEW] Clamping and tool change passed. See $run"
+fi
+if [[ "$trace" == true ]]; then
+    mapfile -t changed < <(sed -n 's/^\[CHANGE\] saved: //p' "$run/change.log")
+    if [[ ${#changed[@]} != 1 || ! -s "${changed[0]}" || ! -f "${changed[0]}" ||
+          -L "${changed[0]}" || "${changed[0]%/*}" != "$run" || "${changed[0]##*/}" != tool_change_*.json ]]; then
+        echo '[PIPE REVIEW] Missing, ambiguous or stale tool change report' >&2
+        exit 2
+    fi
+    echo '[PIPE REVIEW] Starting separate rotary fixture and torch tracking trial'
+    "$ISAACSIM_PYTHON_EXE" scripts/run_weld_trace.py ${mode:+"$mode"} \
+        --change-report "${changed[0]}" --output-dir "$run" 2>&1 | tee "$run/weld.log"
+    grep -Fxq '[WELD] PASSED_SIMULATED_WELD_TRACE []' "$run/weld.log"
+    echo "[PIPE REVIEW] Circumferential tracking passed. See $run"
 fi
