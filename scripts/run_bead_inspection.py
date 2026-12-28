@@ -26,6 +26,7 @@ def main():
                          "disable_viewport_updates": args.headless})
     report = dict(status="FAILED", errors=[], real_weld_quality_verified=False,
                   physical_rotation_verified=False, internal_defects_inspected=False)
+    exit_code = 2
     try:
         try:
             run(app, args, log, report)
@@ -36,9 +37,11 @@ def main():
         log.save(report)
         print("[BEAD] saved:", log.output, flush=True)
         print("[BEAD]", report["status"], report["errors"], flush=True)
-        return 0 if report["status"] == "PASSED_SIMULATED_BEAD_INSPECTION" else 2
+        if report["status"] == "PASSED_SIMULATED_BEAD_INSPECTION":
+            exit_code = 0
+        return exit_code
     finally:
-        app.close()
+        app.close(exit_code=exit_code)
 
 
 def validate_handoff(transfer, weld_name):
@@ -81,31 +84,31 @@ def scan(app, cams, station, index, directory, hud):
         cams.read(2)
     rows = []
     skipped = 0
-    # A renderer may return the preceding exposure. Match the on-pipe code
-    # against the request queue and drain the pipeline at the end of each turn.
-    for tick in range(N+5):
+    # Hold each pose until its printed index is visible. Advancing on a stale
+    # image loses a sector if the render pipeline catches up mid-scan.
+    for command in range(N+1):
         if not app.is_running():
             raise RuntimeError("inspection interrupted")
-        command = min(tick, N)
         station.active.set_angle(command*STEP_DEG)
         station.move_view(min(1., command/64.))
-        frames = cams.read(1)
-        rgb = frames[0]
-        row = measure(rgb, station.calibration)
-        expected = len(rows)
-        if row["sector"] != expected % N:
-            if expected and row["sector"] == expected-1 and skipped < 3:
-                skipped += 1
-                continue
-            raise ValueError(f"optical index mismatch {row['sector']} at {expected}")
-        if command-expected not in (0, 1, 2):
-            raise ValueError("unmatched camera exposure")
-        if expected == N:
-            if row["gap"] != rows[0]["gap"] or command != N:
+        for retry in range(4):
+            frames = cams.read(1)
+            rgb = frames[0]
+            row = measure(rgb, station.calibration)
+            if row["sector"] == command % N:
+                break
+            if row["sector"] != command-1:
+                raise ValueError(f"optical index mismatch {row['sector']} at {command}")
+            skipped += 1
+        else:
+            raise ValueError(f"camera stalled at sector {command}")
+        if command == N:
+            if row["gap"] != rows[0]["gap"]:
                 raise ValueError("inconsistent optical closure")
             break
-        row.update(command_deg=command*STEP_DEG, rgb_sha256=hashlib.sha256(rgb.tobytes()).hexdigest())
-        serial = index*N+expected
+        row.update(command_deg=command*STEP_DEG, retries=retry,
+                   rgb_sha256=hashlib.sha256(rgb.tobytes()).hexdigest())
+        serial = index*N+command
         row["image_index"] = serial
         # Save the unmodified rows actually measured even without video capture.
         y = row["sample_y_px"]
@@ -118,8 +121,6 @@ def scan(app, cams, station, index, directory, hud):
             hud.text = f"{part}    {len(rows)*STEP_DEG:.0f} / 360 deg    |    Gap sectors  {sum(s['gap'] for s in rows)}"
         if len(rows) % 45 == 0:
             print(f"[BEAD] {part} {len(rows)*STEP_DEG:.0f} deg", flush=True)
-    else:
-        raise ValueError("incomplete camera rotation")
     return dict(part_id=part, observations=rows, closure_sector=row["sector"],
                 duplicate_exposures_discarded=skipped, **summarize(rows))
 
