@@ -48,7 +48,8 @@ class InspectionAgent:
             return {"verdict": "FAIL", "measured_score": 0.0,
                     "defect_risk": 1.0, "reason": "missing_or_invalid_quality"}
         # 측정 노이즈
-        measured_score = max(0.0, min(1.0, q.score + random.gauss(0.0, noise_std)))
+        measured_score = q.score if noise_std == 0 else max(
+            0.0, min(1.0, q.score + random.gauss(0.0, noise_std)))
         if measured_score >= self.pass_threshold:
             verdict = "PASS"
         elif measured_score >= self.rework_threshold:

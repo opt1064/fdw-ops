@@ -57,8 +57,23 @@ mock_isaac() {
             if [[ "$FAULT" != survey ]]; then echo '{}' >"$3"; fi ;;
         scripts/run_inspection_transfer.py)
             if [[ "$FAULT" == inspect_failed ]]; then echo '[INSPECT] FAILED []'; return 0; fi
+            local transfer_report="${@: -1}/inspection_transfer_x.json"
+            if [[ "$FAULT" == old_transfer ]]; then transfer_report=inspection_transfer_old.json; fi
+            echo '{}' >"$transfer_report"
+            echo "[INSPECT] saved: $transfer_report"
+            if [[ "$FAULT" == dup_transfer ]]; then echo "[INSPECT] saved: $transfer_report"; fi
             echo '[INSPECT] PASSED_SIMULATED_INSPECTION_TRANSFER []'
             if [[ "$FAULT" == inspect_exit ]]; then return 8; fi ;;
+        scripts/run_bead_inspection.py)
+            if [[ "$FAULT" == bead_failed ]]; then echo '[BEAD] FAILED []'; return 0; fi
+            local bead_report="${@: -1}/bead_inspection_x.json"
+            if [[ "$FAULT" == old_bead ]]; then bead_report=bead_inspection_old.json; fi
+            if [[ "$FAULT" == wrong_bead ]]; then bead_report="${@: -1}/inspection_transfer_x.json"; fi
+            if [[ "$FAULT" != missing_bead ]]; then echo '{}' >"$bead_report"; fi
+            echo "[BEAD] saved: $bead_report"
+            if [[ "$FAULT" == dup_bead ]]; then echo "[BEAD] saved: $bead_report"; fi
+            echo '[BEAD] PASSED_SIMULATED_BEAD_INSPECTION []'
+            if [[ "$FAULT" == bead_exit ]]; then return 9; fi ;;
         *) return 99 ;;
     esac
 }
@@ -144,3 +159,25 @@ def test_inspection_rejects_stale_and_partial_runs(tmp_path, fault):
     p, calls = run(tmp_path, ["--inspection-transfer"], fault)
     assert p.returncode != 0 and "Inspection transfer passed" not in p.stdout
     assert len(calls) == (6 if fault.startswith("inspect") else 5 if fault == "survey" else 4)
+
+
+@pytest.mark.parametrize("mode", [[], ["--headless"], ["--capture"]])
+def test_bead_inspection_hands_off_current_weld_and_transfer_reports(tmp_path, mode):
+    p, calls = run(tmp_path, ["--bead-inspection", *mode])
+    assert p.returncode == 0 and len(calls) == 7, p
+    out = calls[1].split()[-1]
+    assert calls[6].split() == ["scripts/run_bead_inspection.py", *mode, "--weld-report",
+                                out+"/weld_trace_x.json", "--transfer-report",
+                                out+"/inspection_transfer_x.json", "--output-dir", out]
+    assert f"Bead inspection passed. See {out}/bead_inspection_x.json" in p.stdout
+
+
+@pytest.mark.parametrize("fault,expected_calls", [
+    ("old_weld", 4), ("inspect_failed", 6), ("old_transfer", 6), ("dup_transfer", 6),
+    ("bead_failed", 7), ("bead_exit", 7), ("old_bead", 7), ("wrong_bead", 7),
+    ("dup_bead", 7), ("missing_bead", 7),
+])
+def test_bead_inspection_rejects_stale_and_partial_runs(tmp_path, fault, expected_calls):
+    p, calls = run(tmp_path, ["--bead-inspection"], fault)
+    assert p.returncode != 0 and "Bead inspection passed" not in p.stdout
+    assert len(calls) == expected_calls
