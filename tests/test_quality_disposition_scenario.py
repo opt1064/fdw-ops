@@ -1,5 +1,6 @@
 """Natural surrogate outcomes through the complete CPU transport pipeline."""
 from copy import deepcopy
+import json
 from pathlib import Path
 import random
 import sys
@@ -27,6 +28,16 @@ def scenario(tmp_path):
         yield sim, cfg
     finally:
         sim.stop()
+
+
+def test_kpis_available_before_closing_viewer(scenario, tmp_path):
+    sim, _ = scenario
+    summary, = tmp_path.glob("*_summary.json")
+    raw, = tmp_path.glob("*_kpi.jsonl")
+    records = [json.loads(line) for line in raw.read_text(encoding="utf-8").splitlines()]
+    assert json.loads(summary.read_text(encoding="utf-8")) == sim.kpi.summary()
+    assert sum(r["metric"] == "amr_delivery_count" for r in records) == 6
+    assert len(records) == sum(m["count"] for m in sim.kpi.summary().values())
 
 
 def test_real_recipes_ship_only_pass_and_keep_exact_dispositions(scenario, capsys):

@@ -822,6 +822,8 @@ class SimulationManager:
                 if lag > 0:
                     time.sleep(lag)
 
+        # Save before the viewer loop or process shutdown can interrupt reporting.
+        self.kpi.write_summary()
         logger.info("[SIM] run finished (sim_time=%.1fs, completed_jobs=%d, quarantined_jobs=%d)",
                     self._sim_time, len(self.orchestrator.completed_jobs),
                     len(self.orchestrator.quarantined_jobs))

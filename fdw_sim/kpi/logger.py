@@ -84,6 +84,10 @@ class KPILogger:
 
     # ------------------------------------------------------------------ output
     def write_summary(self, path: Optional[Path] = None) -> Path:
+        # A completed run can leave the GUI open indefinitely. Commit the raw
+        # records before publishing the corresponding aggregate in that case.
+        if self._file_handle is not None:
+            self._file_handle.flush()
         if path is None:
             path = self.log_dir / f"{self._path.stem.replace('_kpi', '')}_summary.json"
         with open(path, "w", encoding="utf-8") as f:
