@@ -46,8 +46,19 @@ mock_isaac() {
             if [[ "$FAULT" == late_exit ]]; then return 9; fi ;;
         scripts/run_weld_trace.py)
             if [[ "$FAULT" == bad_trace ]]; then echo '[WELD] FAILED []'; return 0; fi
+            local weld_report="${@: -1}/weld_trace_x.json"
+            if [[ "$FAULT" == old_weld ]]; then weld_report=weld_trace_stale.json; fi
+            echo '{}' >"$weld_report"
+            echo "[WELD] saved: $weld_report"
+            if [[ "$FAULT" == dup_weld ]]; then echo "[WELD] saved: $weld_report"; fi
             echo '[WELD] PASSED_SIMULATED_WELD_TRACE []'
             if [[ "$FAULT" == trace_exit ]]; then return 7; fi ;;
+        -m)
+            if [[ "$FAULT" != survey ]]; then echo '{}' >"$3"; fi ;;
+        scripts/run_inspection_transfer.py)
+            if [[ "$FAULT" == inspect_failed ]]; then echo '[INSPECT] FAILED []'; return 0; fi
+            echo '[INSPECT] PASSED_SIMULATED_INSPECTION_TRANSFER []'
+            if [[ "$FAULT" == inspect_exit ]]; then return 8; fi ;;
         *) return 99 ;;
     esac
 }
@@ -116,3 +127,20 @@ def test_weld_trace_rejects_missing_evidence(tmp_path, fault):
     p, calls = run(tmp_path, ["--weld-trace"], fault)
     assert p.returncode != 0 and "Circumferential tracking passed" not in p.stdout
     assert len(calls) == (4 if fault in ("bad_trace", "trace_exit") else 3)
+
+
+@pytest.mark.parametrize("mode", [[], ["--headless"], ["--capture"]])
+def test_inspection_uses_same_weld_and_survey(tmp_path, mode):
+    p, calls = run(tmp_path, ["--inspection-transfer", *mode])
+    assert p.returncode == 0 and len(calls) == 6, p
+    out = calls[1].split()[-1]
+    assert calls[4].split() == ["-m", "fdw_sim.visualization.inspection_route", out+"/survey.json"]
+    assert calls[5].split() == ["scripts/run_inspection_transfer.py", *mode, "--weld-report",
+                                out+"/weld_trace_x.json", "--survey", out+"/survey.json", "--output-dir", out]
+
+
+@pytest.mark.parametrize("fault", ["bad_trace", "old_weld", "dup_weld", "survey", "inspect_failed", "inspect_exit"])
+def test_inspection_rejects_stale_and_partial_runs(tmp_path, fault):
+    p, calls = run(tmp_path, ["--inspection-transfer"], fault)
+    assert p.returncode != 0 and "Inspection transfer passed" not in p.stdout
+    assert len(calls) == (6 if fault.startswith("inspect") else 5 if fault == "survey" else 4)

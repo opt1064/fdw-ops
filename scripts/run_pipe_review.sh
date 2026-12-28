@@ -8,16 +8,18 @@ lift=()
 scenario=LIFT
 change=false
 trace=false
+inspect=false
 mode=""
 for option in "$@"; do
     case "$option" in
         --transfer) scenario=TRANSFER ;;
         --tool-change) scenario=TRANSFER; change=true ;;
         --weld-trace) scenario=TRANSFER; change=true; trace=true ;;
+        --inspection-transfer) scenario=TRANSFER; change=true; trace=true; inspect=true ;;
         --headless|--capture)
             if [[ -n "$mode" ]]; then echo 'Choose one display mode' >&2; exit 2; fi
             mode=$option ;;
-        *) echo "Usage: bash scripts/run_pipe_review.sh [--transfer | --tool-change | --weld-trace] [--headless | --capture]" >&2; exit 2 ;;
+        *) echo "Usage: bash scripts/run_pipe_review.sh [--transfer | --tool-change | --weld-trace | --inspection-transfer] [--headless | --capture]" >&2; exit 2 ;;
     esac
 done
 if [[ "$mode" == --headless ]]; then workshop=(--headless); lift+=(--headless); fi
@@ -64,4 +66,19 @@ if [[ "$trace" == true ]]; then
         --change-report "${changed[0]}" --output-dir "$run" 2>&1 | tee "$run/weld.log"
     grep -Fxq '[WELD] PASSED_SIMULATED_WELD_TRACE []' "$run/weld.log"
     echo "[PIPE REVIEW] Circumferential tracking passed. See $run"
+fi
+if [[ "$inspect" == true ]]; then
+    mapfile -t welded < <(sed -n 's/^\[WELD\] saved: //p' "$run/weld.log")
+    if [[ ${#welded[@]} != 1 || ! -s "${welded[0]}" || ! -f "${welded[0]}" ||
+          -L "${welded[0]}" || "${welded[0]%/*}" != "$run" || "${welded[0]##*/}" != weld_trace_*.json ]]; then
+        echo '[PIPE REVIEW] Missing, ambiguous or stale weld report' >&2
+        exit 2
+    fi
+    "$ISAACSIM_PYTHON_EXE" -m fdw_sim.visualization.inspection_route "$run/survey.json" 2>&1 | tee "$run/survey.log"
+    test -s "$run/survey.json"
+    echo '[PIPE REVIEW] Testing reverse tool exchange and transfer from open saddles'
+    "$ISAACSIM_PYTHON_EXE" scripts/run_inspection_transfer.py ${mode:+"$mode"} \
+        --weld-report "${welded[0]}" --survey "$run/survey.json" --output-dir "$run" 2>&1 | tee "$run/inspect.log"
+    grep -Fxq '[INSPECT] PASSED_SIMULATED_INSPECTION_TRANSFER []' "$run/inspect.log"
+    echo "[PIPE REVIEW] Inspection transfer passed. See $run"
 fi

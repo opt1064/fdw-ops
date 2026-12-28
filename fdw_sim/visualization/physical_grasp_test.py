@@ -179,8 +179,10 @@ class ContactEvidence:
                     if self.fixture.get("monitor_robot_environment"):
                         # Ignore internal pairs of the merged articulation, and
                         # the mounting interface of its fixed base.
-                        robot = [p for p in pair if p.startswith(("/World/Fanuc/", "/Robotiq_2F_140/"))]
-                        if (len(robot) == 1 and not robot[0].startswith("/World/Fanuc/robot_base/")
+                        roots = self.fixture.get("robot_roots", ("/World/Fanuc/", "/Robotiq_2F_140/"))
+                        bases = self.fixture.get("robot_bases", ("/World/Fanuc/robot_base/",))
+                        robot = [p for p in pair if p.startswith(tuple(roots))]
+                        if (len(robot) == 1 and not robot[0].startswith(tuple(bases))
                                 and header.num_contact_data):
                             raise RuntimeError(f"unexpected robot/environment contact: {pair}")
                     continue

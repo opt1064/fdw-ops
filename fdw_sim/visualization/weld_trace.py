@@ -129,7 +129,7 @@ def camera_view(t):
     return aim+offset, aim
 
 
-def start_mounted(stage, model, locks, q):
+def start_mounted(stage, model, locks, q, *, expected_flange=START_FLANGE):
     """Initialize only before physics starts. The parked gripper remains on the rack."""
     from pxr import Gf, UsdGeom
     # The PhysX -> USD rotation writeback quantizes very small rotations near
@@ -140,7 +140,7 @@ def start_mounted(stage, model, locks, q):
     locks.flange_to_torch = locks.flange_to_torch @ clocking
     expected = model.predict(q)[0] @ locks.flange_to_torch
     prim = stage.GetPrimAtPath(locks.rack["torch_path"])
-    if not stage.GetRootLayer().anonymous or not np.allclose(expected[:3, 3], START_FLANGE, atol=.001):
+    if not stage.GetRootLayer().anonymous or not np.allclose(expected[:3, 3], expected_flange, atol=.001):
         raise ValueError("invalid initial torch pose")
     matrix = expected.copy()
     matrix[:3, 3] /= locks.meters
