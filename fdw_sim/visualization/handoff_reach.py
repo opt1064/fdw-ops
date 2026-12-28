@@ -1,0 +1,119 @@
+"""Offline geometry checks. No actuator, scene writes, or pickup authorization."""
+import math
+
+import numpy as np
+
+from fdw_sim.visualization.mounted_arm_motion_test import _rotation
+
+
+def _pose(value):
+    t = np.asarray(value, float)
+    if (t.shape != (4, 4) or not np.isfinite(t).all() or
+            not np.allclose(t[3], [0, 0, 0, 1]) or
+            not np.allclose(t[:3, :3].T @ t[:3, :3], np.eye(3), atol=1e-6) or
+            np.linalg.det(t[:3, :3]) < 0):
+        raise ValueError("invalid rigid frame")
+    return t
+
+
+def _ik(chain, base, tool, limits, goal, seed):
+    """Damped least squares with a bounded step. Nonconvergence is inconclusive."""
+    q = np.clip(seed, *limits.T)
+    for _ in range(100):
+        t = base
+        axes, centers = [], []
+        for angle, (axis, frame, inverse) in zip(q, chain):
+            t = t @ frame
+            axes.append(t[:3, "XYZ".index(axis)])
+            centers.append(t[:3, 3])
+            t = t @ _rotation(axis, angle) @ inverse
+        tcp = t @ tool
+        delta = goal[:3, 3] - tcp[:3, 3]
+        rot = goal[:3, :3] @ tcp[:3, :3].T
+        skew = np.array([rot[2, 1]-rot[1, 2], rot[0, 2]-rot[2, 0], rot[1, 0]-rot[0, 1]]) / 2
+        sine = np.linalg.norm(skew)
+        angle = math.atan2(sine, (np.trace(rot) - 1) / 2)
+        if np.linalg.norm(delta) <= 1e-6 and angle <= 1e-6:
+            return q, float(np.linalg.norm(delta)), angle
+        error = np.r_[delta, skew * (angle / max(sine, 1e-10))]
+        jac = np.column_stack([np.cross(axes, tcp[:3, 3] - centers), axes]).T
+        dq = jac.T @ np.linalg.solve(jac @ jac.T + .002 * np.eye(6), error)
+        q = np.clip(q + dq / max(1., np.max(np.abs(dq)) / .2), *limits.T)
+    raise ValueError("no converged pose with this seed")
+
+
+def evaluate_handoff_candidate(row, transfer):
+    """Screen a center pick and sample a hypothetical front support in the bench frame.
+
+    The proposed support is not present in the workshop. No path from the AMR
+    to that support or from the initial robot pose to the pickup is assumed.
+    """
+    result = dict(status="UNAVAILABLE", motion_commands_issued=False, collision_verified=False,
+                  physical_handoff_verified=False, tcp_calibration_verified=False,
+                  scope="hypothetical staging support to input only; no AMR unloading, approach, "
+                        "contact, self-collision, environment collision or dynamics check")
+    try:
+        if row["status"] != "MEASURED" or transfer["status"] != "PASSED_SIMULATED_GRASP_TRANSFER_PLACE":
+            raise ValueError("completed transfer and measured dock required")
+        model = transfer["grasp_test"]["fixture"]["lift_plan"]["model"]
+        screen = row["reach_screen"]
+        base = _pose(screen["base_world_matrix_m"])
+        limits = np.asarray(model["limits_rad"], float)
+        chain = [(j["axis"], _pose(j["parent_to_joint"]), _pose(j["joint_to_child"]))
+                 for j in model["joint_frames"]]
+        if (model["joint_names"] != [f"J{i}" for i in range(1, 7)] or len(chain) != 6 or
+                any(axis not in ("X", "Y", "Z") for axis, _, _ in chain) or
+                limits.shape != (6, 2) or not np.isfinite(limits).all() or
+                np.any(limits[:, 0] >= limits[:, 1])):
+            raise ValueError("invalid arm snapshot")
+        flange = _pose(model["terminal_to_flange_matrix_m"])
+        offset = _pose(model["flange_to_tcp_candidate_matrix_m"])
+        pivot = (base @ chain[0][1])[:3, 3]
+        links = [c[1] for c in chain[1:]] + [flange]
+        radius = sum(np.linalg.norm((joint[2] @ frame)[:3, 3]) for joint, frame in zip(chain, links))
+        if (not np.allclose(pivot, screen["pivot_world_m"], atol=1e-5, rtol=0) or
+                not math.isclose(radius, screen["flange_radius_upper_bound_m"], abs_tol=1e-5)):
+            raise ValueError("fixture and workshop chain measurements disagree")
+        length = float(np.linalg.norm(offset[:3, 3]))
+        distance = math.dist(pivot, row["payload_center_world_m"])
+        if not math.isfinite(distance) or length <= 0:
+            raise ValueError("invalid tool length or dock distance")
+        shortfall = float(max(0., distance - radius - length))
+        result.update(flange_to_tcp_candidate_m=length, minimum_center_pick_shortfall_m=shortfall,
+                      direct_center_pick="EXCLUDED_BY_DISTANCE" if shortfall > 1e-5 else "UNDETERMINED")
+
+        payload = row["payload"]
+        if (payload["shape"] != "Cylinder" or not np.allclose(payload["axis_world"], [0, 1, 0]) or
+                not np.allclose(base[:3, :3], np.eye(3), atol=1e-5) or
+                not 0 < payload["length_m"] <= .6 or
+                not abs(row["destination_vertical_gap_to_buffer_m"]) <= 1e-5):
+            raise ValueError("candidate designed for horizontal Y pipes and aligned workshop only")
+        goal = np.eye(4)
+        # Approach from above with the pad closing direction along world X.
+        goal[:3, :3] = [[0, 1, 0], [1, 0, 0], [0, 0, -1]]
+        goal[:3, 3] = row["destination_world_m"]
+        _pose(goal)
+        pick = goal.copy()
+        pick[1, 3] -= .6
+        high, across = pick.copy(), goal.copy()
+        high[2, 3] += .12
+        across[2, 3] += .12
+        result.update(staging_center_world_m=pick[:3, 3].tolist(), lift_m=.12, carry_m=.6)
+        seed = np.deg2rad([30, 0, 160, 0, 90, -90])
+        samples, errors = [], []
+        for a, b, segments in ((pick, high, 12), (high, across, 60), (across, goal, 12)):
+            for index in range(1 if samples else 0, segments + 1):
+                target = a + (b - a) * (index / segments)
+                seed, xyz_error, angle_error = _ik(chain, base, flange @ offset, limits, target, seed)
+                if samples and np.max(np.abs(seed - samples[-1])) > math.radians(5):
+                    raise ValueError("joint discontinuity in sampled path")
+                samples.append(seed)
+                errors.append((xyz_error, angle_error))
+        result.update(status="IK_CANDIDATE_ONLY", sample_count=len(samples),
+                      max_position_residual_m=max(x[0] for x in errors),
+                      max_rotation_residual_rad=max(x[1] for x in errors),
+                      max_adjacent_joint_delta_deg=float(np.rad2deg(np.abs(np.diff(samples, axis=0))).max()),
+                      sampled_joint_angles_rad=np.asarray(samples).tolist())
+    except (KeyError, IndexError, TypeError, ValueError, np.linalg.LinAlgError) as exc:
+        result["error"] = str(exc)
+    return result

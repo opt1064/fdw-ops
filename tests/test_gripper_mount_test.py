@@ -74,6 +74,8 @@ def test_direct_mount_aligns_frames_preserves_sources_and_builds_single_tree(ass
     assert joint.GetJointEnabledAttr().Get() and not joint.GetExcludeFromArticulationAttr().Get()
     assert not joint.GetCollisionEnabledAttr().Get()
     assert not UsdPhysics.FixedJoint(stage.GetPrimAtPath("/FixedJoint")).GetJointEnabledAttr().Get()
+    assert not stage.GetPrimAtPath("/FixedJoint").IsActive()
+    assert gripper.GetPrimAtPath("/FixedJoint").IsActive()
     assert articulation_root_paths(stage) == ["/World/Fanuc"]
     assert arm.GetRootLayer().ExportToString() == arm_before
     assert gripper.GetRootLayer().ExportToString() == gripper_before

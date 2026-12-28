@@ -156,6 +156,7 @@ def run_fake(fault=None, empty_return=True):
         if fault == "one_finger" and phase == "TRANSFER": forces["right"] = 0
         if fault == "retained_finger" and released: forces["left"] = .1
         if fault == "finger_recontacts_during_return" and phase == "RETURN_ABOVE_SOURCE": forces["left"] = .129
+        if fault == "closed_"+phase: grip = .24
         clearance = .8*arm[1]+.35*arm[4]-.02
         if fault == "insufficient_return_height": clearance = -.001
         return dict(object_world_matrix_m=pose.tolist(), object_relative_base_matrix_m=relative.tolist(),
@@ -181,6 +182,19 @@ def test_transfer_requires_12_phases_and_target_survives_empty_return():
     assert r["phases"][4]["measured_horizontal_distance_m"] > .10
     assert r["phases"][7]["measured_setdown_descent_m"] >= .005
     assert r["phases"][9]["phase"] == "RAISE_FOR_RETURN" and s["planner_phase"] == "RETREAT_EMPTY"
+    for row in r["phases"][8:]:
+        assert row["max_open_error_rad"] == row["peak_finger_contact_n"] == 0
+        assert row["target_retention_checks"]["gripper_open"]
+    assert r["phases"][10]["min_gripper_clearance_m"] >= .005
+
+
+@pytest.mark.parametrize("phase", ["RETREAT_EMPTY", "RAISE_FOR_RETURN", "RETURN_ABOVE_SOURCE", "PARK_EMPTY"])
+def test_empty_return_requires_measured_open_gripper_every_step(phase):
+    result, state = run_fake("closed_"+phase)
+    assert state["paused"] and not result["empty_gripper_parked"] and not result["transfer_verified"]
+    assert result["phases"][-1]["phase"] == phase
+    assert not result["phases"][-1]["target_retention_checks"]["gripper_open"]
+    assert "gripper_open" in result["errors"][0]
 
 
 @pytest.mark.parametrize("fault", ["frozen_object", "falls_during_transfer", "moves_during_retreat",
@@ -230,6 +244,45 @@ def test_measured_gripper_bounds_include_hidden_geometry_and_fail_when_empty():
     points, paths = gripper_collision_world_points(stage, {"gripper_root_path": "/Grip"})
     assert points.shape == (8, 3) and paths == ["/Grip/HiddenCollider"]
     assert points[:, 2].min() == pytest.approx(.39)
+    with pytest.raises(RuntimeError, match="collision inventory changed"):
+        gripper_collision_world_points(stage, {"gripper_root_path": "/Grip"},
+                                       expected_paths=paths+["/Grip/MissingPad"])
     UsdPhysics.CollisionAPI(shape.GetPrim()).CreateCollisionEnabledAttr(False)
     with pytest.raises(ValueError, match="measured gripper collision"):
+        gripper_collision_world_points(stage, {"gripper_root_path": "/Grip"})
+
+
+def test_rotating_instanced_collider_preserves_each_shapes_local_corners():
+    stage = Usd.Stage.CreateInMemory()
+    UsdGeom.SetStageMetersPerUnit(stage, 1.)
+    UsdGeom.Xform.Define(stage, "/Template")
+    shape = UsdGeom.Cube.Define(stage, "/Template/Bounds/Pad")
+    shape.CreateSizeAttr(1)
+    shape.AddTranslateOp().Set(Gf.Vec3d(.08, 0., .01))
+    shape.AddRotateYOp().Set(27)
+    shape.AddScaleOp().Set(Gf.Vec3f(.13, .03, .02))
+    shape.CreateVisibilityAttr(UsdGeom.Tokens.invisible)
+    instance = UsdGeom.Xform.Define(stage, "/Grip/Instance")
+    prim = instance.GetPrim()
+    prim.GetReferences().AddInternalReference("/Template")
+    prim.SetInstanceable(True)
+    UsdPhysics.CollisionAPI.Apply(prim)
+    rotate = instance.AddRotateYOp()
+    rotate.Set(0)
+    mount = {"gripper_root_path": "/Grip"}
+    points, paths = gripper_collision_world_points(stage, mount)
+    assert prim.IsInstance() and paths == ["/Grip/Instance/Bounds/Pad"]
+    assert points.shape == (8, 3)
+    rotate.Set(-5)
+    measured, _ = gripper_collision_world_points(stage, mount, expected_paths=paths)
+    rot = Gf.Rotation(Gf.Vec3d.YAxis(), -5)
+    predicted = [rot.TransformDir(Gf.Vec3d(*p)) for p in points]
+    np.testing.assert_allclose(measured, predicted, atol=1e-9, rtol=0)
+
+
+def test_empty_collision_group_blocks_return_even_if_another_shape_is_present():
+    stage = Usd.Stage.CreateInMemory()
+    UsdPhysics.CollisionAPI.Apply(UsdGeom.Cube.Define(stage, "/Grip/Pad").GetPrim())
+    UsdPhysics.CollisionAPI.Apply(UsdGeom.Xform.Define(stage, "/Grip/Missing").GetPrim())
+    with pytest.raises(ValueError, match="empty gripper return collision bounds"):
         gripper_collision_world_points(stage, {"gripper_root_path": "/Grip"})

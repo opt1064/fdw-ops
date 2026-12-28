@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
 # 짙은 회색 바닥. Ground 위를 덮는 구역 타일도 같은 팔레트를 사용한다.
 # 구역 구분은 경광등과 초록/노랑 라인마킹으로 유지한다.
 _FLOOR_DARK_GRAY = (0.22, 0.22, 0.22)
+BUFFER_HEIGHT = .10
+DEFAULT_PART_SIZE = .15
+PIPE_RADIUS_RATIO = .35
 WORKSHOP_ZONES: Dict[str, Tuple[float, float, float, float,
                                  Tuple[float, float, float], str]] = {
     # 6세부 소재관리 존 — 좌측 전체 (서버실/AMR충전 포함하는 큰 사각형이므로
@@ -1665,16 +1668,16 @@ class SceneBuilder:
         in_path = f"{cell_root}/InputBuffer"
         in_buf = self._UsdGeom.Cube.Define(self._stage, in_path)
         in_buf.CreateSizeAttr(2.0)
-        self._set_scale(in_path, (0.3, 0.3, 0.05))
-        self._set_translate(in_path, (-sx * 0.35, 0.0, sz + 0.05))
+        self._set_scale(in_path, (0.3, 0.3, BUFFER_HEIGHT / 2))
+        self._set_translate(in_path, (-sx * 0.35, 0.0, sz + BUFFER_HEIGHT / 2))
         self._set_color(in_path, (0.2, 0.5, 0.9))   # 파랑
 
         # 출력 버퍼 표시 (뒤쪽)
         out_path = f"{cell_root}/OutputBuffer"
         out_buf = self._UsdGeom.Cube.Define(self._stage, out_path)
         out_buf.CreateSizeAttr(2.0)
-        self._set_scale(out_path, (0.3, 0.3, 0.05))
-        self._set_translate(out_path, (sx * 0.35, 0.0, sz + 0.05))
+        self._set_scale(out_path, (0.3, 0.3, BUFFER_HEIGHT / 2))
+        self._set_translate(out_path, (sx * 0.35, 0.0, sz + BUFFER_HEIGHT / 2))
         self._set_color(out_path, (0.9, 0.5, 0.2))  # 주황
 
         self._cell_prims[cell_id] = cell_root
@@ -2256,7 +2259,7 @@ class SceneBuilder:
     def add_part(self, part_id: str,
                  position: Tuple[float, float, float],
                  color: Tuple[float, float, float] = (0.2, 0.6, 1.0),
-                 size: float = 0.15,
+                 size: float = DEFAULT_PART_SIZE,
                  shape: str = "pipe") -> str:
         """부품 — 기본은 파이프(원통) 모양 (part_type이 tubular_frame_* 인 것과
         일치). shape="cube"로 예전 큐브 표현도 여전히 가능.
@@ -2271,7 +2274,7 @@ class SceneBuilder:
         if shape == "pipe":
             cyl = self._UsdGeom.Cylinder.Define(self._stage, part_path)
             cyl.CreateAxisAttr("Y")
-            cyl.CreateRadiusAttr(size * 0.35)
+            cyl.CreateRadiusAttr(size * PIPE_RADIUS_RATIO)
             cyl.CreateHeightAttr(size * 3.5)
         else:
             cube = self._UsdGeom.Cube.Define(self._stage, part_path)

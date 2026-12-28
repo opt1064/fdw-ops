@@ -122,31 +122,44 @@ def audit_target_clearance(stage, fixture, robot_roots):
     return result
 
 
-def gripper_collision_world_points(stage, mount):
-    """Eight conservative local-bound corners per enabled gripper collider, in world metres."""
-    from pxr import Gf, Usd, UsdGeom, UsdPhysics
-    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render,
-                                                    UsdGeom.Tokens.proxy, UsdGeom.Tokens.guide], False, True)
+def gripper_collision_world_points(stage, mount, *, expected_paths=None):
+    """Measure each shape in its own frame, including invisible instance proxies.
+
+    Re-aligning an aggregate instance Xform bound can inflate it differently
+    at every J2 angle. The planner and observer must rotate the same corners.
+    """
+    from pxr import Usd, UsdGeom, UsdPhysics
     transforms = UsdGeom.XformCache()
     root = stage.GetPrimAtPath(mount["gripper_root_path"])
     if not root:
         raise ValueError("gripper collision root missing")
     meters, points, paths = UsdGeom.GetStageMetersPerUnit(stage), [], []
+    visited = set()
     for prim in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
         if not prim.HasAPI(UsdPhysics.CollisionAPI) or UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get() is False:
             continue
-        box = cache.ComputeUntransformedBound(prim).ComputeAlignedBox()
-        if box.IsEmpty():
+        shapes = [p for p in Usd.PrimRange(prim, Usd.TraverseInstanceProxies()) if p.IsA(UsdGeom.Boundable)]
+        if not shapes:
             raise ValueError(f"empty gripper return collision bounds: {prim.GetPath()}")
-        transform = transforms.GetLocalToWorldTransform(prim)
-        for bits in itertools.product((0, 1), repeat=3):
-            corner = Gf.Vec3d(*[box.GetMax()[i] if bits[i] else box.GetMin()[i] for i in range(3)])
-            points.append(np.array(transform.Transform(corner))*meters)
-        paths.append(str(prim.GetPath()))
-    points = np.array(points)
-    if not paths or points.ndim != 2 or points.shape[1] != 3 or not np.isfinite(points).all():
+        for shape in shapes:
+            path = str(shape.GetPath())
+            if path in visited:
+                continue
+            visited.add(path)
+            bounds = np.asarray(UsdGeom.Boundable.ComputeExtentFromPlugins(
+                UsdGeom.Boundable(shape), Usd.TimeCode.Default()), dtype=float)
+            if (bounds.shape != (2, 3) or not np.isfinite(bounds).all() or
+                    np.any(bounds[1] < bounds[0]) or np.all(bounds[1] == bounds[0])):
+                raise ValueError(f"invalid gripper shape extent: {path}")
+            corners = np.array(list(itertools.product(*bounds.T)))
+            matrix = np.asarray(transforms.GetLocalToWorldTransform(shape))
+            points.append((corners @ matrix[:3, :3] + matrix[3, :3])*meters)
+            paths.append(path)
+    if not paths or not np.isfinite(points).all() or not math.isfinite(meters) or meters <= 0:
         raise ValueError("finite measured gripper collision bounds required for empty return")
-    return points, paths
+    if expected_paths is not None and set(paths) != set(expected_paths):
+        raise RuntimeError(f"gripper collision inventory changed: {sorted(set(paths) ^ set(expected_paths))}")
+    return np.vstack(points), paths
 
 
 def object_top_world_z(object_pose, fixture):

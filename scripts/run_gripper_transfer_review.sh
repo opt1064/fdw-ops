@@ -11,8 +11,14 @@ fi
 mkdir -p fdw_sim/logs || exit 2
 console="fdw_sim/logs/gripper_transfer_console_$(date +%Y%m%d_%H%M%S)_$$.log"
 echo "[GRIPPER REVIEW] console log: $console"
+display=(--keep-alive)
+for arg in "$@"; do
+    if [[ "$arg" == --headless ]]; then
+        display=()
+    fi
+done
 PYTHONUNBUFFERED=1 PYTHONFAULTHANDLER=1 "$ISAACSIM_PYTHON_EXE" scripts/run_gripper_motion_test.py \
-    --mounted-on-fanuc --grasp-test --transfer-test --drive-damping-scale 10 --keep-alive "$@" \
+    --mounted-on-fanuc --grasp-test --transfer-test --drive-damping-scale 10 "${display[@]}" "$@" \
     2>&1 | tee "$console"
 pipeline_status=("${PIPESTATUS[@]}")
 printf '\n[GRIPPER REVIEW] SIM_EXIT_CODE=%s TEE_EXIT_CODE=%s\n' \

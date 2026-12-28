@@ -141,6 +141,9 @@ def mount_fanuc_gripper(stage, robot_source, gripper_setup):
             or list(map(str, old_anchor.GetBody1Rel().GetTargets())) != [str(base.GetPath())]):
         raise ValueError("expected original Robotiq world anchor")
     old_anchor.CreateJointEnabledAttr(False)
+    # PhysX can still build a disabled constraint at the original world origin.
+    # Exclude it from the temporary assembly before initializing physics.
+    old_anchor.GetPrim().SetActive(False)
     removed_roots = []
     for p in Usd.PrimRange(gripper, Usd.TraverseInstanceProxies()):
         if p.HasAPI(UsdPhysics.ArticulationRootAPI):

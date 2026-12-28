@@ -19,7 +19,7 @@ from fdw_sim.cells.base.cell_base import DistributedIntelligenceCell
 from fdw_sim.cells.material.material_cell import MaterialCell
 from fdw_sim.messaging.bus import MessageBus, Topics
 from fdw_sim.visualization.scene_builder import (
-    CELL_SIGNAL_COLORS, SceneBuilder, SceneConfig,
+    BUFFER_HEIGHT, DEFAULT_PART_SIZE, PIPE_RADIUS_RATIO, CELL_SIGNAL_COLORS, SceneBuilder, SceneConfig,
 )
 # IK 컨트롤러는 lazy import (Isaac Sim 없을 때 부담 줄이기 위함)
 
@@ -172,6 +172,7 @@ class WorkshopVisualizer:
         # Level 2.4: AMR 실 주행 + pick-and-place
         # amr_id -> 마지막으로 처리한 last_delivered_command_id (중복 처리 방지)
         self._amr_last_seen_delivery: Dict[str, str] = {}
+        self.handoff_geometry_reports: List[dict] = []
         # cell_id -> part awaiting explicitly schematic logical placement
         self._active_pick_place: Dict[str, str] = {}
         # cell_id -> 그 part를 배송한 amr_id — pick-and-place가 끝나면
@@ -632,13 +633,13 @@ class WorkshopVisualizer:
         x, y, z = self.cell_positions[cell_id]
         sx = self.config.cell_size[0]
         sz = self.config.cell_size[2]
-        return (x - sx * 0.35, y, z + sz + 0.15)
+        return (x - sx * 0.35, y, z + sz + BUFFER_HEIGHT + DEFAULT_PART_SIZE * PIPE_RADIUS_RATIO)
 
     def _output_buffer_pos(self, cell_id: str) -> Tuple[float, float, float]:
         x, y, z = self.cell_positions[cell_id]
         sx = self.config.cell_size[0]
         sz = self.config.cell_size[2]
-        return (x + sx * 0.35, y, z + sz + 0.15)
+        return (x + sx * 0.35, y, z + sz + BUFFER_HEIGHT + DEFAULT_PART_SIZE * PIPE_RADIUS_RATIO)
 
     def _amr_dock_pos(self, cell_id: str) -> Optional[Tuple[float, float]]:
         """AMR이 이 셀 옆에 정차하는 지점(바닥, 2D) — 작업대 중앙을 그대로
@@ -897,6 +898,17 @@ class WorkshopVisualizer:
     def _on_amr_delivered(self, part_id: str, to_cell: str,
                           amr_pos: Tuple[float, float, float], amr_id: str,
                           transfer_id: str) -> None:
+        if self.cell_types.get(to_cell) == "welding":
+            # Observe the delivered payload before any schematic relocation. This
+            # report never changes custody, controller capabilities or motion gates.
+            from fdw_sim.visualization.handoff_geometry import measure_handoff_geometry
+            report = measure_handoff_geometry(self.scene, to_cell, part_id,
+                self._input_buffer_pos(to_cell), self.config.robot_name if self.config.use_real_robot else None)
+            report.update(cell_id=to_cell, part_id=part_id, amr_id=amr_id, transfer_id=transfer_id,
+                          motion_execution=self.config.motion_execution if self.config.use_real_robot
+                          else "logical-no-robot")
+            self.handoff_geometry_reports.append(report)
+            logger.info("[VIS] passive welding handoff geometry: %s", report)
         robot_requested = self.config.use_real_robot and self.cell_types.get(to_cell) == "welding"
         if not robot_requested:
             # Explicit no-robot/non-welding logical handoff. This does not claim

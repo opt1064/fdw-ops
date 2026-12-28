@@ -386,16 +386,23 @@ def run_contact_grasp(command, observe, step, stop, phase_color, fixture, arm_st
                             or data["contacts"]["support"] >= .01 or data["contacts"]["target_support"] >= .01):
                         raise RuntimeError("block contacted a support or lost clearance during horizontal transfer")
                 if transfer and phase in ("RETREAT_EMPTY", "RAISE_FOR_RETURN", "RETURN_ABOVE_SOURCE", "PARK_EMPTY"):
+                    open_error = abs(float(data["gripper_rad"])-float(open_rad))
+                    row["max_open_error_rad"] = max(row.get("max_open_error_rad", 0.), open_error)
+                    row["peak_finger_contact_n"] = max(row.get("peak_finger_contact_n", 0.),
+                                                       float(data["contacts"]["left"]), float(data["contacts"]["right"]))
                     row["target_retention_checks"] = {
                         "target_supported": bool(target_supported(data)),
+                        "gripper_open": open_error <= math.radians(.5),
                         "left_finger_clear": bool(data["contacts"]["left"] < .01),
                         "right_finger_clear": bool(data["contacts"]["right"] < .01),
                         "object_speed": bool(data["object_speed_m_s"] <= .02)}
-                    if (not target_supported(data) or data["contacts"]["left"] >= .01
-                            or data["contacts"]["right"] >= .01 or data["object_speed_m_s"] > .02):
-                        raise RuntimeError("released block moved off target or retained finger contact during retreat")
+                    if not all(row["target_retention_checks"].values()):
+                        failed = [k for k, ok in row["target_retention_checks"].items() if not ok]
+                        raise RuntimeError(f"{phase} lost release conditions: {', '.join(failed)}")
                 if transfer and phase in ("RAISE_FOR_RETURN", "RETURN_ABOVE_SOURCE", "PARK_EMPTY"):
                     clearance = data["gripper_clearance_above_placed_object_m"]
+                    if math.isfinite(clearance):
+                        row["min_gripper_clearance_m"] = min(row.get("min_gripper_clearance_m", math.inf), float(clearance))
                     if not math.isfinite(clearance) or (phase != "RAISE_FOR_RETURN" and clearance < .005):
                         raise RuntimeError("whole gripper lacks 5mm vertical clearance above placed object during return")
                 if phase == "SETTLE_ON_SUPPORT":

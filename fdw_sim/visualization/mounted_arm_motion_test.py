@@ -85,6 +85,10 @@ class UsdMountedArmModel:
         return {"prediction_source": "snapshot_USD_joint_local_frames_and_measured_radian_positions",
                 "joint_names": self.names, "limits_rad": self.limits.tolist(),
                 "base_world_matrix_m": self.base_world.tolist(),
+                "joint_frames": [{"axis": axis, "parent_to_joint": frame.tolist(),
+                                  "joint_to_child": inverse.tolist()}
+                                 for axis, frame, inverse in self.joints],
+                "terminal_to_flange_matrix_m": self.terminal_to_flange.tolist(),
                 "flange_to_tcp_candidate_matrix_m": self.flange_to_tcp.tolist(),
                 "tcp_calibration_verified": False, "independent_lula_validation": False}
 

@@ -19,6 +19,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -38,11 +39,36 @@ VALID_SMART_RACKS = ["klt_bin", "cardboard_box"]
 VALID_FORMING_ROBOTS = ["ur10", "ur10e", "ur5e", "ur16e"]
 
 
+def save_handoff_geometry(sim, transfer_report=None):
+    observations = getattr(sim.visualizer, "handoff_geometry_reports", [])
+    if not observations:
+        return None
+    if transfer_report:
+        from fdw_sim.visualization.handoff_reach import evaluate_handoff_candidate
+        transfer = json.loads(transfer_report.read_text(encoding="utf-8"))
+        for row in observations:
+            candidate = evaluate_handoff_candidate(row, transfer)
+            row["candidate"] = candidate
+            row["transfer_report"] = transfer_report.name
+            if candidate.get("direct_center_pick") == "EXCLUDED_BY_DISTANCE":
+                row["blockers"].append("center_beyond_measured_tool_reach")
+                print(f"[HANDOFF] {row['part_id']} center pick outside reach by at least "
+                      f"{1000*candidate['minimum_center_pick_shortfall_m']:.1f} mm")
+            print(f"[HANDOFF] hypothetical staging support: {candidate['status']}, "
+                  f"{candidate.get('sample_count', 0)} samples. No physical handoff.")
+    output = sim.config.log_dir / (time.strftime("handoff_geometry_%Y%m%d_%H%M%S_") + uuid4().hex[:8] + ".json")
+    output.write_text(json.dumps(observations, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    print(f"[HANDOFF] {len(observations)} dock observations saved: {output}", flush=True)
+    return output
+
+
 def main() -> int:
     p = argparse.ArgumentParser(
-        description="PoC-1 Level 2.2 — RMPflow + welding spark particle demo")
+        description="PoC-1 workshop simulation and FANUC diagnostics")
     p.add_argument("--config", type=Path,
                    default=ROOT / "fdw_sim" / "config" / "poc1.yaml")
+    p.add_argument("--transfer-report", type=Path,
+                   help="Compare the loaded dock to this mounted block test after the run, without commands")
 
     display = p.add_mutually_exclusive_group()
     display.add_argument("--gui", action="store_true",
@@ -253,14 +279,14 @@ def main() -> int:
     sim.config.realtime = args.realtime
     sim.config.use_real_robot = args.real_robot
     sim.config.robot_name = args.robot
-    sim.config.enable_ik = not (args.no_ik or args.robot_diagnostics)
+    sim.config.enable_ik = not (args.no_ik or args.robot_diagnostics or args.motion_execution == "schematic")
     sim.config.weld_path_offset_y = args.weld_offset
     sim.config.weld_path_height = args.weld_height
 
     # Level 2.2 옵션
     sim.config.motion_mode = args.motion_mode
     sim.config.motion_execution = args.motion_execution
-    sim.config.enable_sparks = args.enable_sparks and not args.robot_diagnostics
+    sim.config.enable_sparks = args.enable_sparks and not args.robot_diagnostics and args.motion_execution == "verified"
     sim.config.spark_rate = args.spark_rate
     sim.config.spark_lifetime_sec = args.spark_lifetime
     sim.config.rmpflow_register_obstacles = args.rmpflow_register_obstacles
@@ -291,7 +317,7 @@ def main() -> int:
         os.environ["FDW_DISABLE_VIEWPORT_SWITCH"] = "1"
 
     print("=" * 70)
-    print(" FDW-OPS PoC-1 Level 2.2 — RMPflow + 용접 스파크 파티클 데모")
+    print(" FDW-OPS PoC-1 Level 2.2 — 작업장 시뮬레이션")
     print("=" * 70)
     print(f" Mode             : isaac")
     print(f" Headless         : {sim.config.headless}")
@@ -333,9 +359,9 @@ def main() -> int:
     print(f" Viewport switch  : {'DISABLED' if os.environ.get('FDW_DISABLE_VIEWPORT_SWITCH') == '1' else 'enabled'}")
     print("=" * 70)
     if sim.config.use_real_robot:
-        print(" [Hint] Franka/UR10 USD가 NGC/Nucleus에서 처음 로드되면")
+        print(f" [Hint] {sim.config.robot_name} USD를 처음 로드하면")
         print("        셰이더 캐시가 만들어지며 1~3분이 추가로 소요될 수 있습니다.")
-    if sim.config.motion_mode in ("auto", "rmpflow"):
+    if sim.config.enable_ik and sim.config.motion_mode in ("auto", "rmpflow"):
         print(" [Hint] RMPflow가 실패하면 자동으로 IK→heuristic으로 fallback 됩니다.")
         print("        실제 사용된 백엔드는 로그의 [VIS] 메시지에서 확인하세요.")
     print("=" * 70 + "\n")
@@ -389,7 +415,6 @@ def main() -> int:
             print(json.dumps(report, ensure_ascii=False, indent=2))
             if args.tool_diagnostics:
                 from fdw_sim.visualization.tool_diagnostics import load_tool_configuration, collect_tool_diagnostics
-                from uuid import uuid4
                 tool_output = sim.config.log_dir / (time.strftime("tool_diagnostics_%Y%m%d_%H%M%S_") + uuid4().hex[:8] + ".json")
                 try:
                     tool_config = load_tool_configuration(args.tool_config)
@@ -408,7 +433,6 @@ def main() -> int:
                     diagnostic_exit = 2
             if args.export_robot_model:
                 from fdw_sim.visualization.robot_model_export import export_robot_model
-                from uuid import uuid4
                 model_dir = sim.config.log_dir / (time.strftime("fanuc_model_%Y%m%d_%H%M%S_") + uuid4().hex[:8])
                 exported = export_robot_model(viz.scene._stage, f"{cell_root}/RobotArm",
                                               ROBOT_CATALOG[args.robot], report, model_dir)
@@ -446,9 +470,12 @@ def main() -> int:
                     sim.keep_viewer_alive()
             return diagnostic_exit
         submit_jobs(sim, cfg)
-        print("[INFO] 3 jobs 투입 — RMPflow 모션 + 스파크 파티클 시각화 시작\n")
+        print(f"[INFO] {len(cfg['jobs'])} jobs 투입 — {args.motion_execution}")
+        if args.motion_execution == "schematic":
+            print("[INFO] AMR 운송 및 공정 순서 시연 중입니다. 로봇 파지와 용접은 실행하지 않습니다.")
         sim.run_until_done(all_jobs_done=True, extra_idle_sec=3.0)
         print_report(sim)
+        save_handoff_geometry(sim, args.transfer_report)
         validate_dispositions(sim, cfg)
         if args.keep_alive:
             print("[INFO] --keep-alive: 창을 닫거나 터미널에서 Ctrl+C 할 때까지 "

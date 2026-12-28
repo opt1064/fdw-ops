@@ -1,4 +1,4 @@
-"""GUI Robotiq cycles, optional FANUC mounting and small mounted-arm/TCP checks."""
+"""Robotiq cycles, optional FANUC mounting and small mounted-arm/TCP checks."""
 import argparse
 import json
 from pathlib import Path
@@ -12,7 +12,10 @@ sys.path.insert(0, str(ROOT))
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--usd", help="Explicit Robotiq USD path/URI")
-    parser.add_argument("--keep-alive", action="store_true")
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument("--keep-alive", action="store_true")
+    display.add_argument("--headless", action="store_true",
+                         help="Run the same PhysX checks without a viewport, countdown or wall-clock waits")
     parser.add_argument("--skip-auto-camera", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "fdw_sim/logs")
     parser.add_argument("--drive-damping-scale", type=float, default=10.0,
@@ -28,6 +31,8 @@ def main():
                         help="After unloaded cycles, contact/lift/hold/release a synthetic 50g block")
     parser.add_argument("--transfer-test", action="store_true",
                         help="With --grasp-test, carry the block 10-15cm onto a separate target support")
+    parser.add_argument("--capture-transfer", action="store_true",
+                        help="Save the transfer viewport as a 12 fps PNG sequence next to the run report")
     args = parser.parse_args()
     if not 1 <= args.drive_damping_scale <= 100:
         parser.error("--drive-damping-scale must be finite and between 1 and 100")
@@ -41,14 +46,19 @@ def main():
         parser.error("--transfer-test requires --grasp-test --mounted-on-fanuc")
     if not 0 < args.arm_amplitude_deg <= 2:
         parser.error("--arm-amplitude-deg must be finite and in (0, 2]")
+    if args.capture_transfer and (not args.transfer_test or args.skip_auto_camera):
+        parser.error("--capture-transfer requires --transfer-test and the automatic camera")
+    if args.headless and not args.capture_transfer:
+        args.skip_auto_camera = True
     from fdw_sim.visualization.experiment_log import ExperimentLog
     diagnostics = ExperimentLog(args.output_dir)
     print(f"[GRIPPER MOTION] durable events: {diagnostics.events}", flush=True)
     from isaacsim import SimulationApp
-    app = SimulationApp({"headless": False})
+    app = SimulationApp({"headless": args.headless,
+                         "disable_viewport_updates": args.headless and not args.capture_transfer})
     exit_code = 2
     world, source = None, args.usd
-    setup = {}
+    setup = {"headless": args.headless}
     mount, arm_guard = None, None
     arm_motion_active = False
     report = None
@@ -88,7 +98,7 @@ def main():
             inventory = inspect_gripper_stage(stage)
             if inventory["status"] == "FAILED":
                 raise ValueError(str(inventory["errors"]))
-            setup = inspect_motion_prerequisites(stage)
+            setup.update(inspect_motion_prerequisites(stage))
             source_identifier = stage.GetRootLayer().identifier
             meters = UsdGeom.GetStageMetersPerUnit(stage)
             up_axis = str(UsdGeom.GetStageUpAxis(stage))
@@ -176,7 +186,7 @@ def main():
             print("[GRIPPER MOTION] Left fingertip: BLUE; right fingertip: ORANGE. Two partial-close/return cycles.", flush=True)
             if mount:
                 print("[GRIPPER MOUNT] CYAN: asset grasp_frame (TCP candidate, uncalibrated). FANUC joints held stationary.", flush=True)
-            for seconds in range(5, 0, -1):
+            for seconds in range(0 if args.headless else 5, 0, -1):
                 print(f"[GRIPPER MOTION] starts in {seconds}...", flush=True)
                 deadline = time.monotonic()+1
                 while time.monotonic() < deadline:
@@ -204,7 +214,7 @@ def main():
                                                     NativeGripperArticulation, omni.physics.tensors.create_simulation_view,
                                                     physics_scene_path=physics_scene_path,
                                                     prepare_attachment=prepare_attachment,
-                                                    articulation_path=mount["robot_path"] if mount else None)
+                                                    articulation_path=mount["arm_articulation_path"] if mount else None)
             setup.update(binding)
             index = binding["commanded_joint_index"]
             stage = omni.usd.get_context().get_stage()
@@ -234,7 +244,7 @@ def main():
                                         app.update, omni.timeline.get_timeline_interface().is_playing,
                                         stage_id=setup["usd_stage_id"], dt=dt)
             report = run_gripper_cycle(read_joint, servo.command, read_pads, stepper.step, world.pause,
-                                       setup["limit_rad"], dt=dt, realtime=True, is_running=app.is_running,
+                                       setup["limit_rad"], dt=dt, realtime=not args.headless, is_running=app.is_running,
                                        read_velocity=read_velocity, settle_initial=True,
                                        initial_target=np.deg2rad(4), read_command=lambda: dict(servo.last))
             setup.update(stepper.diagnostics())
@@ -258,7 +268,7 @@ def main():
                     arm_result = run_mounted_arm_motion(
                         arm_guard, model, servo.command, read_joint, read_pads,
                         lambda: mount_frame_observation(stage, mount), stepper.step, world.pause,
-                        dt=dt, amplitude_deg=args.arm_amplitude_deg, realtime=True, is_running=app.is_running)
+                        dt=dt, amplitude_deg=args.arm_amplitude_deg, realtime=not args.headless, is_running=app.is_running)
                     report["gripper_cycle_status"] = report["status"]
                     report["gripper_returned_to_start"] = report["returned_to_start"]
                     report["gripper_passed_legs"] = report["passed_legs"]
@@ -295,6 +305,7 @@ def main():
                     current_arm = initial_q[arm_guard.indices]
                     lift_target, lift_plan = plan_lift(model, current_arm)
                     fixture["lift_plan"] = lift_plan
+                    capture = None
                     if args.transfer_test:
                         from fdw_sim.visualization.grasp_transfer_test import (
                             plan_transfer, create_target_support, audit_target_clearance,
@@ -308,13 +319,10 @@ def main():
                               f"{transfer_plan['horizontal_distance_m']*1000:.1f}mm horizontal arc; "
                               "lower, open, retreat and return.", flush=True)
                         if not args.skip_auto_camera:
-                            bounds = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render])
-                            box = bounds.ComputeWorldBound(stage.GetPrimAtPath("/Robotiq_2F_140")).ComputeAlignedBox()
-                            box.UnionWith(bounds.ComputeWorldBound(stage.GetPrimAtPath("/World/GraspTest")).ComputeAlignedBox())
-                            extent = max(box.GetSize())
-                            SceneBuilder(SceneConfig(root_prim_path="/World/GripperTest")).frame_viewport_to_scene(
-                                center=tuple(box.GetMidpoint()), distance=max(extent*2.4, .7/meters),
-                                height=max(extent, .25/meters))
+                            from fdw_sim.visualization.transfer_view import frame_transfer, TransferCapture
+                            viewport = frame_transfer(stage, fixture)
+                            if args.capture_transfer:
+                                capture = TransferCapture(viewport, diagnostics.output.with_suffix(".frames"), dt)
                     # Adding an independent rigid body changes the scene inventory. Flush and bind
                     # fresh tensor views without play/reset; retain and verify physical state/gains.
                     omni.physx.get_physx_simulation_interface().flush_changes()
@@ -343,6 +351,8 @@ def main():
                         contacts.begin_step()
                         block.load()
                         stepper.step()
+                        if capture is not None:
+                            capture.tick()
                     empty_return_state = {"active": False}
                     def grasp_observe():
                         read_pads()  # Independent mount drift checks and visible fingertip/TCP markers.
@@ -361,11 +371,13 @@ def main():
                         data.update(object_relative_base_matrix_m=(np.linalg.inv(base) @ np.array(data["object_world_matrix_m"])).tolist(),
                                     contacts=contacts.read(), gripper_rad=primary,
                                     gripper_speed_rad_s=float(read_velocity()),
+                                    arm_joint_positions_rad=q.tolist(),
                                     arm_target_error_rad=float(np.max(np.abs(q-arm_guard.target))),
                                     arm_speed_rad_s=float(np.max(np.abs(arm_guard.velocities()))),
                                     tcp_candidate_error=tcp_error)
                         if empty_return_state["active"]:
-                            points, _ = gripper_collision_world_points(stage, mount)
+                            points, _ = gripper_collision_world_points(
+                                stage, mount, expected_paths=fixture["empty_return_plan"]["collision_paths"])
                             obstacle_top = max(object_top_world_z(data["object_world_matrix_m"], fixture),
                                                fixture["support_top_world_z_m"],
                                                fixture["transfer"]["target_support_top_world_z_m"])
@@ -396,7 +408,7 @@ def main():
                     grasp_result = run_contact_grasp(
                         grasp_command, grasp_observe, grasp_step, world.pause, phase_color, fixture,
                         arm_guard.start, lift_target, open_rad, open_rad+np.deg2rad(10),
-                        dt=dt, realtime=True, is_running=app.is_running, progress=diagnostics.event,
+                        dt=dt, realtime=not args.headless, is_running=app.is_running, progress=diagnostics.event,
                         empty_return_planner=prepare_empty_return if args.transfer_test else None)
                     # Keep subscription and tensor owners alive through the last measurement.
                     report["grasp_test"] = grasp_result
@@ -408,6 +420,9 @@ def main():
                     report["empty_gripper_parked"] = grasp_result.get("empty_gripper_parked", False)
                     report["returned_above_source"] = grasp_result.get("returned_above_source", False)
                     report["errors"].extend(grasp_result["errors"])
+                    if capture is not None:
+                        report["capture"] = capture.finish(app)
+                        print(f"[GRASP TRANSFER] capture: {report['capture']}", flush=True)
                     report["scope"] = grasp_result["scope"]
                     report["verification_scope"] = "synthetic block only; production adapter and TCP calibration remain unverified"
                     setup.update(stepper.diagnostics())
@@ -451,6 +466,9 @@ def main():
             "PASSED_UNLOADED_GRIPPER_CYCLE", "PASSED_MOUNTED_UNLOADED_GRIPPER_CYCLE",
             "PASSED_MOUNTED_ARM_TCP_TEST", "PASSED_SIMULATED_CONTACT_GRASP_RELEASE",
             "PASSED_SIMULATED_GRASP_TRANSFER_PLACE") else 2
+        if not exit_code and args.capture_transfer and not report.get("capture", {}).get("complete"):
+            print("[GRASP TRANSFER] Physics passed but the requested recording is incomplete.", flush=True)
+            exit_code = 3
         if args.keep_alive:
             print("[GRIPPER MOTION] paused viewer; close window or Ctrl+C to exit.", flush=True)
             try:
