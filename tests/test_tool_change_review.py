@@ -1,0 +1,92 @@
+"""Exercise the Bash review supervisor with a fake Isaac launcher."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+
+SCRIPT = Path(__file__).resolve().parents[1]/"scripts/run_pipe_review.sh"
+MOCK = r'''
+set -euo pipefail
+# Some Windows Git distributions supply Bash as sh.exe without tee.
+if ! command -v tee >/dev/null; then
+    tee() {
+        while IFS= read -r line; do
+            printf '%s\n' "$line" >>"$1"
+            printf '%s\n' "$line"
+        done
+    }
+fi
+mock_isaac() {
+    echo "$*" >>calls
+    case "$1" in
+        scripts/run_poc1_level2_2.py)
+            echo '[VALIDATION] PASSED logical disposition scenario'
+            echo '[HANDOFF] 3 dock observations saved: geometry.json'
+            echo '[]' >geometry.json ;;
+        scripts/run_pipe_lift.py)
+            local scenario=LIFT report="${@: -1}/pipe_transfer_x.json"
+            if [[ " $* " == *" --transfer "* ]]; then scenario=TRANSFER; fi
+            if [[ "$FAULT" == stale ]]; then report="pipe_transfer_old.json"; fi
+            if [[ "$FAULT" != empty ]]; then echo '{}' >"$report"; fi
+            if [[ "$FAULT" != missing ]]; then echo "[PIPE] saved: $report"; fi
+            if [[ "$FAULT" == duplicate ]]; then echo "[PIPE] saved: $report"; fi
+            if [[ "$FAULT" != failed ]]; then echo "[PIPE] PASSED_SIMULATED_PIPE_${scenario} []"; fi
+            if [[ "$FAULT" == exit ]]; then return 7; fi ;;
+        scripts/run_tool_change.py)
+            if [[ "$FAULT" == bad_change ]]; then echo '[CHANGE] FAILED []'; return 0; fi
+            echo '[CHANGE] PASSED_SIMULATED_TOOL_CHANGE []'
+            if [[ "$FAULT" == late_exit ]]; then return 9; fi ;;
+        *) return 99 ;;
+    esac
+}
+ISAACSIM_PYTHON_EXE=mock_isaac
+source scripts/run_pipe_review.sh "$@"
+'''
+
+
+def run(tmp_path, args, fault=""):
+    shell = shutil.which("bash")
+    if not shell and os.name == "nt" and shutil.which("git"):
+        candidate = Path(shutil.which("git")).parents[1]/"usr/bin/sh.exe"
+        if candidate.is_file():
+            shell = str(candidate)
+    if not shell:
+        pytest.skip("review runner needs Bash")
+    (tmp_path/"scripts").mkdir()
+    (tmp_path/"scripts/run_pipe_review.sh").write_bytes(SCRIPT.read_bytes().replace(b"\r\n", b"\n"))
+    env = dict(os.environ, FAULT=fault, PATH=str(Path(shell).parent)+os.pathsep+os.environ["PATH"])
+    proc = subprocess.run([shell, "-s", "--", *args], input=MOCK, env=env, cwd=tmp_path,
+                          capture_output=True, text=True, timeout=20)
+    calls = tmp_path/"calls"
+    return proc, calls.read_text().splitlines() if calls.exists() else []
+
+
+@pytest.mark.parametrize("args", [[], ["--transfer"], ["--tool-change"],
+                                  ["--headless", "--tool-change"], ["--tool-change", "--transfer", "--capture"]])
+def test_change_is_opt_in_and_requires_transfer(tmp_path, args):
+    p, calls = run(tmp_path, args)
+    assert p.returncode == 0, p
+    change = "--tool-change" in args
+    assert len(calls) == 2+change
+    assert ("--transfer" in calls[1].split()) == ("--transfer" in args or change)
+    if change:
+        assert calls[2].startswith("scripts/run_tool_change.py ")
+        out = calls[1].split()[-1]
+        assert calls[2].endswith(f"--transfer-report {out}/pipe_transfer_x.json --output-dir {out}")
+        for mode in ("--headless", "--capture"):
+            assert (mode in calls[2].split()) == (mode in args)
+        assert "[PIPE REVIEW] Clamping and tool change passed." in p.stdout
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "empty", "stale", "failed",
+                                   "exit", "bad_change", "late_exit"])
+def test_no_false_tool_change_success(tmp_path, fault):
+    p, calls = run(tmp_path, ["--tool-change"], fault)
+    assert p.returncode != 0
+    assert len(calls) == (3 if fault in ("bad_change", "late_exit") else 2)
+    if fault in ("exit", "late_exit"):
+        assert p.returncode == (7 if fault == "exit" else 9)
+    assert "Clamping and tool change passed." not in p.stdout

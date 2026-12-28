@@ -121,7 +121,7 @@ def tube_mesh(radius, length, wall, n=64):
     return verts, indices
 
 
-def build_experiment(stage, center, mass):
+def build_experiment(stage, center, mass, *, with_cradle=True):
     from pxr import Gf, UsdPhysics, UsdShade, UsdGeom, Sdf
     center = np.asarray(center, dtype=float)
     if center.shape != (3,) or not np.isfinite(center).all():
@@ -134,7 +134,8 @@ def build_experiment(stage, center, mass):
     phys.CreateStaticFrictionAttr(.8)
     phys.CreateDynamicFrictionAttr(.8)
     phys.CreateRestitutionAttr(0.)
-    cradle = build_pipe_cradle(stage, "/World/PipeCradle", center, physical=True, material=material)
+    cradle = (build_pipe_cradle(stage, "/World/PipeCradle", center, physical=True, material=material)
+              if with_cradle else None)
     tube = UsdGeom.Mesh.Define(stage, "/World/TestPipe")
     verts, indices = tube_mesh(PIPE_RADIUS_M, PIPE_LENGTH_M, WALL_M)
     tube.CreatePointsAttr([Gf.Vec3f(*v)/meters for v in verts])
@@ -161,10 +162,12 @@ def build_experiment(stage, center, mass):
                               ("PhysxCollisionAPI", "physxCollision:restOffset", 0.)):
         prim.AddAppliedSchema(api)
         prim.CreateAttribute(token, Sdf.ValueTypeNames.Float).Set(value)
-    return dict(block_path=str(prim.GetPath()), support_paths=cradle["support_paths"],
-                support_path=cradle["root_path"], cradle=cradle, meters_per_unit=meters,
+    fixture = dict(block_path=str(prim.GetPath()), meters_per_unit=meters,
                 kilograms_per_unit=kg, mass_kg=mass, wall_m=WALL_M, friction=.8,
                 gravity_m_s2=9.81, robot_gravity_disabled=True, outer_collision="convexHull",
                 initial_clearance_m=.0005, pipe_pose_writes_during_test=False, pipe_attachment=False,
                 actual_material_verified=False, tcp_calibration_verified=False,
                 physical_workshop_handoff_verified=False)
+    if cradle is not None:
+        fixture.update(support_paths=cradle["support_paths"], support_path=cradle["root_path"], cradle=cradle)
+    return fixture

@@ -1,5 +1,7 @@
 # 파이프 이송과 용접 지그 안착
 
+안착 후 [용접 지그 클램핑과 자동 공구 교환](TOOL_CHANGE_KO.md)까지 이어서 시험하려면 `bash scripts/run_pipe_review.sh --tool-change`를 실행한다.
+
 ## DGX Spark에서 시연하기
 
 [서쪽 도크와 파이프 시험](PIPE_HANDOFF_KO.md)의 Isaac Sim 환경에서 실행한다. 정차한 MiR100과 FANUC가 같은 장면에 등장하며 화면이 파지부, 전체 이송 경로, 지그 순서로 이동한다.

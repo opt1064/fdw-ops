@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Two fresh Isaac processes. Only the second runs the gravity-loaded lift.
+# A fresh Isaac process for the workshop, pipe motion and optional tool change.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 : "${ISAACSIM_PYTHON_EXE:?Set ISAACSIM_PYTHON_EXE to the Isaac Sim Python executable}"
 workshop=(--gui --follow-amr AMR_01)
 lift=()
 scenario=LIFT
+change=false
 mode=""
 for option in "$@"; do
     case "$option" in
         --transfer) scenario=TRANSFER ;;
+        --tool-change) scenario=TRANSFER; change=true ;;
         --headless|--capture)
             if [[ -n "$mode" ]]; then echo 'Choose one display mode' >&2; exit 2; fi
             mode=$option ;;
-        *) echo "Usage: bash scripts/run_pipe_review.sh [--transfer] [--headless | --capture]" >&2; exit 2 ;;
+        *) echo "Usage: bash scripts/run_pipe_review.sh [--transfer | --tool-change] [--headless | --capture]" >&2; exit 2 ;;
     esac
 done
 if [[ "$mode" == --headless ]]; then workshop=(--headless); lift+=(--headless); fi
@@ -35,3 +37,16 @@ echo '[PIPE REVIEW] Starting separate PhysX trial of the stationary dock'
     --dock-report "${saved[0]}" --output-dir "$run" 2>&1 | tee "$run/lift.log"
 grep -Fxq "[PIPE] PASSED_SIMULATED_PIPE_${scenario} []" "$run/lift.log"
 echo "[PIPE REVIEW] Geometry and isolated $scenario passed. See $run"
+if [[ "$change" == true ]]; then
+    mapfile -t reports < <(sed -n 's/^\[PIPE\] saved: //p' "$run/lift.log")
+    if [[ ${#reports[@]} != 1 || ! -s "${reports[0]}" || ! -f "${reports[0]}" ||
+          -L "${reports[0]}" || "${reports[0]%/*}" != "$run" || "${reports[0]##*/}" != pipe_transfer_*.json ]]; then
+        echo '[PIPE REVIEW] Missing, ambiguous or stale transfer report' >&2
+        exit 2
+    fi
+    echo '[PIPE REVIEW] Starting separate jig clamping and tool change trial'
+    "$ISAACSIM_PYTHON_EXE" scripts/run_tool_change.py ${mode:+"$mode"} \
+        --transfer-report "${reports[0]}" --output-dir "$run" 2>&1 | tee "$run/change.log"
+    grep -Fxq '[CHANGE] PASSED_SIMULATED_TOOL_CHANGE []' "$run/change.log"
+    echo "[PIPE REVIEW] Clamping and tool change passed. See $run"
+fi
