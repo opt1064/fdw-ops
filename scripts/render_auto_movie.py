@@ -61,8 +61,8 @@ def annotate(report, shot, photo):
     color = GOLD if current.get("attempt") == 2 or current.get("phase") == "BACK_LOADED" else BLUE
     text(24, 37, "FDW-OPS", 29, MINT)
     text(191, 36, "무인 연속 생산", 27)
-    text(455, 37, label(current) if current else "최종 분류 완료", 26, color)
-    text(1248, 36, "Isaac Sim   /   기존 관절 기록과 새 배차 경로 재생", 20, DIM, True)
+    text(417, 37, label(current) if current else "최종 분류 완료", 23, color)
+    text(1248, 36, "Isaac Sim   /   기존 관절 기록과 새 배차 경로 재생", 18, DIM, True)
     text(1571, 36, clock(t), 31, WHITE, True)
     d.rectangle((1296, 78, 1581, 797), fill=PANEL)
     left = 1317
@@ -72,7 +72,7 @@ def annotate(report, shot, photo):
         y = 180+i*106
         op = shot[key]
         text(left, y, name, 19, DIM)
-        text(left, y+38, label(op), 18, GOLD if op.get("attempt") == 2 else WHITE)
+        text(left, y+38, label(op), 16, GOLD if op.get("attempt") == 2 else WHITE)
         if op:
             d.rectangle((left, y+65, left+242, y+68), fill="#39516b")
             d.rectangle((left, y+65, left+int(242*op["u"]), y+68), fill=BLUE)
@@ -92,7 +92,7 @@ def annotate(report, shot, photo):
             else:
                 text(left, y+33, "정차", 18, DIM)
         else:
-            text(left, y+33, label(op), 18)
+            text(left, y+33, label(op), 16)
     text(left, 571, "최근 검사 판정", 19, DIM)
     last = next((s for s in reversed(report["decisions"]) if s["tick"] <= tick), None)
     if last:
