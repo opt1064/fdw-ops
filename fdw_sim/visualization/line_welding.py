@@ -81,7 +81,7 @@ def _profile(gap_deg):
 
 
 class LineWeld:
-    def __init__(self, stage, fixture, dt, gap_deg=0.):
+    def __init__(self, stage, fixture, dt, gap_deg=0., *, fx=None):
         from pxr import Gf, UsdGeom, UsdPhysics
 
         self.rows = []
@@ -97,7 +97,7 @@ class LineWeld:
         if (not body or body.GetKinematicEnabledAttr().Get() or fixture.get("pipe_attachment")
                 or stage.GetPrimAtPath(root)):
             raise ValueError("expected the original dynamic pipe without a seam")
-        self.fx = _Arc(stage, dt)
+        self.fx = _Arc(stage, dt) if fx is None else fx
         UsdGeom.Xform.Define(stage, root)
         sleeve = UsdGeom.Xform.Define(stage, root+"/Sleeve")
         self.turn = sleeve.AddRotateYOp(UsdGeom.XformOp.PrecisionDouble)
@@ -106,10 +106,7 @@ class LineWeld:
         # Undeposited sections are recessed inside the 3 mm pipe wall.
         self.points[:, :, ::2] *= .95
         path = root+"/Sleeve/Bead"
-        _mesh(stage, path, self.meters, self.points, faces,
-              (.79, .26, .035), (.12, .028, .002), .28, .42)
-        self.bead = UsdGeom.Mesh.Get(stage, path)
-        self.bead.CreateVisibilityAttr("invisible")
+        self._make_bead(stage, path, faces)
         ticks = root+"/Sleeve/Scale"
         self.scale_visibility = UsdGeom.Xform.Define(stage, ticks).CreateVisibilityAttr("invisible")
         for i in range(24):
@@ -121,6 +118,16 @@ class LineWeld:
             shape.AddScaleOp().Set(Gf.Vec3f(.002, .023 if i % 6 == 0 else .010, .0005)/self.meters)
             color = (1., .42, .013) if i % 6 == 0 else (.84, .9, .94)
             shape.CreateDisplayColorAttr([Gf.Vec3f(*color)])
+
+    def _make_bead(self, stage, path, faces):
+        from pxr import UsdGeom
+        _mesh(stage, path, self.meters, self.points, faces,
+              (.79, .26, .035), (.12, .028, .002), .28, .42)
+        self.bead = UsdGeom.Mesh.Get(stage, path)
+        self.bead.CreateVisibilityAttr("invisible")
+
+    def _write_bead(self, stop):
+        _points(self.bead, self.points/self.meters)
 
     def _deposit(self, row, frame):
         # At each angular crossing, interpolate the measured surface's axial
@@ -138,7 +145,7 @@ class LineWeld:
             vals = np.interp(self.angles[patch], [prev, angle], [y, axial])
             self.points[patch] = self.profile[patch]
             self.points[patch, :, 1] += vals[:, None]
-            _points(self.bead, self.points/self.meters)
+            self._write_bead(stop)
             self.count = stop
         self.last = angle, axial
 
