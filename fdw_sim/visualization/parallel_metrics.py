@@ -19,7 +19,7 @@ HZ = 120
 _STAGES = ("raw", "infeed", "weld", "outbound", "inspection", "scan", "sorting", "rework")
 _HOLD = {"SETTLE_ON_SUPPORT", "HOLD_ABOVE_JIG", "REST_ON_JIG"}
 _INBOUND = {"SUPPLY_TRANSPORT", "FINAL_APPROACH"}
-_EMPTY = {"BACK_EMPTY", "BACK_STOCK", "ENTER_STOCK"}
+_EMPTY = {"BACK_EMPTY", "BACK_STOCK", "ENTER_STOCK", "BYPASS_STOCK"}
 
 
 def serial_segments(report, scan_sec=30.):
