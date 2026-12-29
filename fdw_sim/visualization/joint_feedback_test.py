@@ -225,3 +225,8 @@ def test_live_robot_joints(sim, stage, robot_path, articulation, validation, *, 
             result["errors"].append(f"pause failed: {pause_error}")
     path.write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     return result, path
+
+
+# Isaac calls this diagnostic with a live simulation, stage and articulation.
+# They are runtime objects rather than pytest fixtures.
+test_live_robot_joints.__test__ = False
