@@ -123,7 +123,7 @@ def tube_mesh(radius, length, wall, n=64):
     return verts, indices
 
 
-def build_experiment(stage, center, mass, *, with_cradle=True):
+def build_experiment(stage, center, mass, *, with_cradle=True, block_path="/World/TestPipe"):
     from pxr import Gf, UsdPhysics, UsdShade, UsdGeom, Sdf
     center = np.asarray(center, dtype=float)
     if center.shape != (3,) or not np.isfinite(center).all():
@@ -138,7 +138,9 @@ def build_experiment(stage, center, mass, *, with_cradle=True):
     phys.CreateRestitutionAttr(0.)
     cradle = (build_pipe_cradle(stage, "/World/PipeCradle", center, physical=True, material=material)
               if with_cradle else None)
-    tube = UsdGeom.Mesh.Define(stage, "/World/TestPipe")
+    if stage.GetPrimAtPath(block_path):
+        raise ValueError("pipe body path already in use")
+    tube = UsdGeom.Mesh.Define(stage, block_path)
     verts, indices = tube_mesh(PIPE_RADIUS_M, PIPE_LENGTH_M, WALL_M)
     tube.CreatePointsAttr([Gf.Vec3f(*v)/meters for v in verts])
     tube.CreateFaceVertexCountsAttr([4]*(len(indices)//4))

@@ -74,6 +74,17 @@ mock_isaac() {
             if [[ "$FAULT" == dup_bead ]]; then echo "[BEAD] saved: $bead_report"; fi
             echo '[BEAD] PASSED_SIMULATED_BEAD_INSPECTION []'
             if [[ "$FAULT" == bead_exit ]]; then return 9; fi ;;
+        scripts/run_sort_transfer.py)
+            if [[ "$FAULT" == sort_failed ]]; then echo '[SORT] FAILED []'; return 0; fi
+            local sort_report="${@: -1}/sort_transfer_x.json"
+            if [[ "$FAULT" == old_sort ]]; then sort_report=sort_transfer_old.json; fi
+            if [[ "$FAULT" == wrong_sort ]]; then sort_report="${@: -1}/bead_inspection_x.json"; fi
+            if [[ "$FAULT" != missing_sort ]]; then echo '{}' >"$sort_report"; fi
+            if [[ "$FAULT" == empty_sort ]]; then : >"$sort_report"; fi
+            echo "[SORT] saved: $sort_report"
+            if [[ "$FAULT" == dup_sort ]]; then echo "[SORT] saved: $sort_report"; fi
+            echo '[SORT] PASSED_SIMULATED_SORT_TRANSFER []'
+            if [[ "$FAULT" == sort_exit ]]; then return 10; fi ;;
         *) return 99 ;;
     esac
 }
@@ -181,3 +192,32 @@ def test_bead_inspection_rejects_stale_and_partial_runs(tmp_path, fault, expecte
     p, calls = run(tmp_path, ["--bead-inspection"], fault)
     assert p.returncode != 0 and "Bead inspection passed" not in p.stdout
     assert len(calls) == expected_calls
+
+
+@pytest.mark.parametrize("mode", [[], ["--headless"], ["--capture"]])
+def test_sort_transfer_uses_current_bead_inspection(tmp_path, mode):
+    p, calls = run(tmp_path, ["--sort-transfer", *mode])
+    assert p.returncode == 0 and len(calls) == 8, p
+    out = calls[1].split()[-1]
+    assert calls[6].startswith("scripts/run_bead_inspection.py ")
+    assert calls[7].split() == ["scripts/run_sort_transfer.py", *mode, "--bead-report",
+                               out+"/bead_inspection_x.json", "--output-dir", out]
+    assert f"Sort transfer passed. See {out}/sort_transfer_x.json" in p.stdout
+
+
+@pytest.mark.parametrize("fault", ["bead_failed", "bead_exit", "old_bead", "wrong_bead",
+                                   "dup_bead", "missing_bead"])
+def test_sort_transfer_never_starts_on_invalid_bead_report(tmp_path, fault):
+    p, calls = run(tmp_path, ["--sort-transfer"], fault)
+    assert p.returncode != 0 and len(calls) == 7
+    assert "scripts/run_sort_transfer.py" not in " ".join(calls)
+
+
+@pytest.mark.parametrize("fault", ["sort_failed", "sort_exit", "old_sort", "wrong_sort",
+                                   "dup_sort", "missing_sort", "empty_sort"])
+def test_sort_transfer_requires_current_successful_report(tmp_path, fault):
+    p, calls = run(tmp_path, ["--sort-transfer"], fault)
+    assert p.returncode != 0 and len(calls) == 8
+    assert "Sort transfer passed" not in p.stdout
+    if fault == "sort_exit":
+        assert p.returncode == 10

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run each workshop, handling, welding and optical inspection trial in a fresh Isaac process.
+# Run each workshop, handling, welding, inspection and sorting trial in a fresh Isaac process.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 : "${ISAACSIM_PYTHON_EXE:?Set ISAACSIM_PYTHON_EXE to the Isaac Sim Python executable}"
@@ -10,6 +10,7 @@ change=false
 trace=false
 inspect=false
 bead=false
+sort_transfer=false
 mode=""
 for option in "$@"; do
     case "$option" in
@@ -17,11 +18,12 @@ for option in "$@"; do
         --tool-change) scenario=TRANSFER; change=true ;;
         --weld-trace) scenario=TRANSFER; change=true; trace=true ;;
         --inspection-transfer) scenario=TRANSFER; change=true; trace=true; inspect=true ;;
+        --sort-transfer) sort_transfer=true ;&
         --bead-inspection) scenario=TRANSFER; change=true; trace=true; inspect=true; bead=true ;;
         --headless|--capture)
             if [[ -n "$mode" ]]; then echo 'Choose one display mode' >&2; exit 2; fi
             mode=$option ;;
-        *) echo "Usage: bash scripts/run_pipe_review.sh [--transfer | --tool-change | --weld-trace | --inspection-transfer | --bead-inspection] [--headless | --capture]" >&2; exit 2 ;;
+        *) echo "Usage: bash scripts/run_pipe_review.sh [--transfer | --tool-change | --weld-trace | --inspection-transfer | --bead-inspection | --sort-transfer] [--headless | --capture]" >&2; exit 2 ;;
     esac
 done
 if [[ "$mode" == --headless ]]; then workshop=(--headless); lift+=(--headless); fi
@@ -91,4 +93,12 @@ if [[ "$bead" == true ]]; then
     grep -Fxq '[BEAD] PASSED_SIMULATED_BEAD_INSPECTION []' "$run/bead.log"
     result=$(review_report BEAD bead_inspection bead.log)
     echo "[PIPE REVIEW] Bead inspection passed. See $result"
+fi
+if [[ "$sort_transfer" == true ]]; then
+    echo '[PIPE REVIEW] Starting physical transfer to the three disposition racks'
+    "$ISAACSIM_PYTHON_EXE" scripts/run_sort_transfer.py ${mode:+"$mode"} \
+        --bead-report "$result" --output-dir "$run" 2>&1 | tee "$run/sort.log"
+    grep -Fxq '[SORT] PASSED_SIMULATED_SORT_TRANSFER []' "$run/sort.log"
+    sorted=$(review_report SORT sort_transfer sort.log)
+    echo "[PIPE REVIEW] Sort transfer passed. See $sorted"
 fi
