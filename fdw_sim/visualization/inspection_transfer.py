@@ -186,14 +186,13 @@ def switch(locks, phase, rows, dt):
         raise RuntimeError("failed to switch physical joint")
 
 
-def build_carrier(stage, material):
+def build_carrier(stage, material, *, root="/World/Carrier"):
     from pxr import Gf, UsdGeom, UsdPhysics
     from .pipe_fixture import BASE_SIZE_M, build_pipe_cradle, PIPE_BASE_XYZ_M, PIPE_DOCK_XY_M
     from .pipe_lift import seated_center
     from .scene_builder import SceneBuilder, SceneConfig
 
     meters = UsdGeom.GetStageMetersPerUnit(stage)
-    root = "/World/Carrier"
     carrier = UsdGeom.Xform.Define(stage, root)
     # Kinematic tensor targets are not written back into USD by PhysX.
     # Drive only a nonphysical visual sibling from the measured tensor pose.

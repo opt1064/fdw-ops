@@ -140,8 +140,8 @@ class LineCamera:
             raise ValueError(f"bad sensor format {data.shape} {data.dtype}")
         return data[:, :, :3].copy()
 
-    def scan(self, app, pose, part_id, directory, on_frame=None):
-        """Measure 180 sectors and the return to zero, then restore the seam."""
+    def calibration_at(self, pose):
+        """Verify the live pose against the rendered body before sampling."""
         from pxr import UsdGeom
         meters = UsdGeom.GetStageMetersPerUnit(self.stage)
         cam = UsdGeom.Camera.Get(self.stage, self.camera)
@@ -151,7 +151,11 @@ class LineCamera:
         if not np.allclose(actual, pose, atol=.0001, rtol=0):
             raise ValueError("rendered pose differs from the measured pipe")
         focal_px = cam.GetFocalLengthAttr().Get()/cam.GetHorizontalApertureAttr().Get()*SIZE[0]
-        self.calibration = _calibrate(frame, pose, focal_px, self.camera)
+        return _calibrate(frame, pose, focal_px, self.camera)
+
+    def scan(self, app, pose, part_id, directory, on_frame=None):
+        """Measure 180 sectors and the return to zero, then restore the seam."""
+        self.calibration = self.calibration_at(pose)
         directory = Path(directory)
         for name in ("sensor", "strips"):
             (directory/name).mkdir(parents=True)
@@ -162,18 +166,23 @@ class LineCamera:
             with _inspection_lights(self.stage):
                 for _ in range(6):
                     self._exposure(app)
-                return self._sample(app, part_id, directory, on_frame)
+                for result in self.sample_steps(app, part_id, directory, on_frame):
+                    if result is not None:
+                        return result
+                raise RuntimeError("inspection ended before closure")
         finally:
             self.rotation.Set(0.)
             self.visibility.Set("invisible")
             self._enable(False)
 
-    def _sample(self, app, part_id, directory, on_frame):
+    def sample_steps(self, app, part_id, directory, on_frame, *, spin_correction=None):
+        """One optical sector per iteration. Only closure yields a decision input."""
         from PIL import Image
         rows = []
         discarded = 0
         for k in range(N + 1):
-            self.rotation.Set(k * STEP_DEG)
+            correction = spin_correction() if spin_correction is not None else 0.
+            self.rotation.Set(k * STEP_DEG + correction)
             reason = "missing RGB"
             for retry in range(8):
                 rgb = self._exposure(app)
@@ -209,11 +218,12 @@ class LineCamera:
                 on_frame(k, rgb, row.copy())
             if len(rows) % 45 == 0:
                 print(f"[LINE] RGB {part_id} {len(rows)*STEP_DEG:.0f} deg", flush=True)
-        return dict(part_id=part_id, observations=rows, closure_sector=row["sector"],
-                    closure_sha256=hashlib.sha256(rgb.tobytes()).hexdigest(),
-                    discarded_exposures=discarded, pipe_path=self.pipe_path,
-                    visual_seam_rotation=True, physical_rotation_verified=False,
-                    **summarize(rows))
+            yield None
+        yield dict(part_id=part_id, observations=rows, closure_sector=row["sector"],
+                   closure_sha256=hashlib.sha256(rgb.tobytes()).hexdigest(),
+                   discarded_exposures=discarded, pipe_path=self.pipe_path,
+                   visual_seam_rotation=True, physical_rotation_verified=False,
+                   **summarize(rows))
 
 
 def replay_scan(scan, calibration, directory, *, strips=False):
