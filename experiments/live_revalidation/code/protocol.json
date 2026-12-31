@@ -1,0 +1,90 @@
+{
+  "version": "handoff-1.0",
+  "source_sha": "8265e004c97603c96e1553ffeaa53a12f8b8215f",
+  "reference_sha256": "b6e648fd4509d1f3597085de689df61d46d3719a07d437b5ebd8fd71407b4777",
+  "method": "paired synthetic interface fault replay anchored to 4 scans and 4 preflows + one bounded DES retry if no actual start",
+  "hz": 120,
+  "attempt": 2,
+  "per_group": 60,
+  "first_seed": 851300,
+  "seed_formula": "first_seed + 1000*group + i; i=0..59. scenario variant i%6, randomly drawn timing and states within stratum.",
+  "scenarios": {
+    "S0": [
+      "normal_weld",
+      "normal_ship",
+      "normal_ship",
+      "normal_weld",
+      "normal_ship",
+      "normal_weld"
+    ],
+    "S1": [
+      "axial_offset",
+      "rear_loss",
+      "tilt",
+      "front_loss",
+      "axial_offset",
+      "rear_loss"
+    ],
+    "S2": [
+      "clamp_loss",
+      "unreleased",
+      "wrong_tool",
+      "after_capture_live",
+      "after_capture_blind",
+      "after_capture_recovered"
+    ],
+    "S3": [
+      "same_sector_prior",
+      "stale_scan",
+      "wrong_camera",
+      "prior_state",
+      "old_exposure",
+      "old_but_clean"
+    ],
+    "S4": [
+      "duplicate",
+      "out_of_order",
+      "wrong_result",
+      "delayed_state",
+      "delayed_result",
+      "late_negative"
+    ],
+    "S5": [
+      "missing_frame",
+      "missing_state",
+      "timeout",
+      "lost_done",
+      "resend",
+      "bad_valid_flag"
+    ]
+  },
+  "policies": [
+    "B0",
+    "B1",
+    "P"
+  ],
+  "window_ticks": 12,
+  "arm_delay": 14,
+  "deadline": 72,
+  "state_ttl": 36,
+  "sweep_ttl": 3636,
+  "critical_pose_mm": 3,
+  "max_axis_deg": 1,
+  "min_support_n": 0.01,
+  "min_each_clamp_n": 1,
+  "max_pad_n": 0.01,
+  "tcp_clear_mm": 95,
+  "min_quality": 0.85,
+  "retry_wait": 120,
+  "retry_drop_probability": 0.2,
+  "stop_probability": 0.05,
+  "amendment": "none",
+  "outcomes": "primary first-attempt invalid physical starts among physical-risk traces (invalid physical state in at least one possible start tick). Separate all-trace risk, false shipping, provenance and physical breakdown, opportunities with no usable proof, unnecessary holds among observable valid, duplicate starts. No exclusions. Retry policy separate DES; secondary stratified paired bootstrap, exact McNemar for B1 vs P and B0 vs P. No multiplicity adjustment.",
+  "bootstrap_seed": 891104,
+  "replicates": 10000,
+  "sensitivity_state_ttl": [
+    18,
+    60
+  ],
+  "blind_spot": "no independent access to changes not transmitted between final sensor update and actuation"
+}
