@@ -83,12 +83,31 @@ def verify():
         assert sha(RAW/p)==h,p
     assert sha(A/'baseline.json')==sha(ROOT/'input'/'adaptive.json')
     assert read(V/'experiment_suites.json')['passed']==204
+    # The two physical lots have different measurement streams. Require
+    # matching identities, scan counts and decisions, not identical RGB pixels.
+    prior=read(V/'previous_run_reaudit.json')
+    assert prior['verified'] and prior['report_sha256']==original['sha256']
+    assert prior['recovery']['weld_ledger']==comp['baseline']['weld_ledger']
+    assert prior['terminal_by_part']==audit['terminal_by_part']
+    assert prior['overlap']['three_station_seconds']==audit['overlap']['three_station_seconds']
+    assert prior['attempts']==audit['attempts']==16
+    table=[]
+    for before,after in zip(original['observations'],results,strict=True):
+        assert all(before[k]==after[k] for k in ('part_id','attempt','verdict'))
+        table.append(dict(part_id=after['part_id'],attempt=after['attempt'],verdict=after['verdict'],
+                          prior_tick=before['tick'],new_tick=after['tick'],
+                          prior_mm=before['observed_mm'],new_mm=after['observed_mm']))
+    with (V/'physical_pairs.csv').open('w',newline='',encoding='utf-8-sig') as f:
+        writer=csv.DictWriter(f,fieldnames=list(table[0]))
+        writer.writeheader()
+        writer.writerows(table)
     out=dict(filename=run.name,sha256=sha(run),actual_isaac_lots_new=1,prior_lot_sha256=original['sha256'],
         des_policies=2,des_conditions=15,des_pairs=450,independent_seeds=30,independent_orders=1,scope=audit['scope'],
         simulated_s=audit['total_seconds_including_first_forming'],steps=audit['physics_ticks'],
         commands_match=True,completed=rep['summary'],physical_metrics=audit['metrics'],dispatch=audit['dispatch'],
         observations=results,changed_gap_count=sum(r['fixed_input_mm']!=r['observed_mm'] for r in results),
-        changed_verdict_count=0,overlap=audit['overlap'],faults=audit['recovery'],raw_files=len(raw),
+        changed_verdict_count=0,physical_gap_changes=sum(x['prior_mm']!=x['new_mm'] for x in table),
+        prior_isaac_lots_reaudited=1,overlap=audit['overlap'],faults=audit['recovery'],raw_files=len(raw),
         closest_m=audit['world']['min_amr_separation_m'],gates=audit['boundary_grants'],
         hashes_matched=len(items),changed_auxiliary_files_since_launch=mismatch,
         offline_environment=dict(os=platform.platform(),python=platform.python_version(),numpy=numpy.__version__,pillow=PIL.__version__))
@@ -96,7 +115,6 @@ def verify():
     inv=audit['recovery']['inventory']
     assert abs(inv['mean_wip']-comp['adaptive']['mean_wip'])<1.e-6
     assert len(audit['recovery']['loaded_returns'])==4
-    assert sha(A/'baseline.json')==sha(ROOT/'input'/'adaptive.json')
     record(V/'summary.json',out)
     print('raw files',len(raw),'changed gaps',out['changed_gap_count'],'offline differences',mismatch)
 if __name__=='__main__':verify()

@@ -48,8 +48,15 @@ def seek(sec):
 import json
 chapters=json.loads((base/'chapters.json').read_bytes())
 chapter=[a['time_s'] for a in chapters]
-for n,tag in enumerate(['첫 성형','동시 가동','배터리 부족','A 복귀','로봇 정지','재파지','성형기 고장','투입 재개','재검사']):
-    button(f'{n+1}  {tag}',lambda *_,n=n:seek(chapter[n]))
+selector=Gtk.ComboBoxText()
+for i,mark in enumerate(chapters,1):
+    selector.append_text(f"{i:02d}   {mark['title']}")
+selector.set_active(0)
+def jump(box):
+    n=box.get_active()
+    if 0<=n<len(chapter):seek(chapter[n])
+selection=selector.connect('changed',jump)
+bar.pack_start(selector,False,False,0)
 def skip(direction):
     sec=player.query_position(Gst.Format.TIME)[1]/Gst.SECOND
     pick=next((s for s in chapter if s>sec+.5),0) if direction>0 else next((s for s in reversed(chapter) if s<sec-1.),0)
@@ -88,6 +95,13 @@ def update():
     t=player.query_position(Gst.Format.TIME)[1]/Gst.SECOND
     d=player.query_duration(Gst.Format.TIME)[1]/Gst.SECOND
     if t>=0 and d>0:
+        cue=max((i for i,instant in enumerate(chapter) if instant<=t+.01),default=0)
+        if selector.get_active()!=cue:
+            selector.handler_block(selection)
+            try:
+                selector.set_active(cue)
+            finally:
+                selector.handler_unblock(selection)
         clock.set_text(f'{current+1} / {len(files)}      {t:.1f} s  /  {d:.1f} s       Isaac Sim 녹화 재생')
         if .5<=t<=1.5 or 7<=t<=7.5:print('position',t,d,flush=True)
     return True
